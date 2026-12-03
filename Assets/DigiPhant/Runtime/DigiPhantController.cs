@@ -92,6 +92,12 @@ namespace DigiPhant
         SojuphantRoles roles;
         Transform drinkHead;
         float controlTime, drinkStarted = float.NegativeInfinity;
+        bool gameOwnsDrinkFeedback, gamePoseLocked;
+        internal bool GameplayHudReady => roles && roles.Active && (!showControls || modeConfirmed)
+            && !cameraSettings && (gamePoseLocked || inputMode != InputMode.Camera
+                || GetComponent<DigiPhantCameraPreview>()?.HasLiveFrame == true
+                    && (!roles.NeedsCalibration || IsCalibrated));
+        internal float GameplayViewportLeft => showControls ? PanelWidth + 20 : 0;
         const float DrinkDuration = 1.15f;
         GUIStyle drinkText;
         string roleSetup;
@@ -117,7 +123,6 @@ namespace DigiPhant
         GUISkin setupSkin;
         GUIStyle sectionHeading, wordmark, phaseHeading;
         Texture2D setupButton, setupHover, setupPressed;
-        Font setupFont;
         float PanelWidth => roles && roles.Active ? Mathf.Min(460, Screen.width * .41f) : Mathf.Min(350, Screen.width * .32f);
 
         void OnEnable()
@@ -589,6 +594,7 @@ namespace DigiPhant
         public void ApplyControls(float now, float dt)
         {
             controlTime = now;
+            if (gamePoseLocked) return;
             foreach (var pair in rest) if (pair.Key != null) pair.Key.localRotation = pair.Value;
             var locomotion = GetComponent<DigiPhantLocomotion>();
             var activeRoles = roles != null && roles.Active ? roles : null;
@@ -628,7 +634,18 @@ namespace DigiPhant
             }
         }
 
-        void StartDrinkFeedback() => drinkStarted = controlTime;
+        void StartDrinkFeedback()
+        {
+            if (!gameOwnsDrinkFeedback) PlayAcceptedDrink();
+        }
+
+        internal void PlayAcceptedDrink() => drinkStarted = controlTime;
+        internal void SetGameDrinkFeedback(bool owns) => gameOwnsDrinkFeedback = owns;
+        internal void SetGamePoseLocked(bool locked)
+        {
+            gamePoseLocked = locked;
+            drinkStarted = float.NegativeInfinity;
+        }
 
         internal static float DrinkNod(float age)
         {
@@ -678,7 +695,6 @@ namespace DigiPhant
             if (setupButton) Destroy(setupButton);
             if (setupHover) Destroy(setupHover);
             if (setupPressed) Destroy(setupPressed);
-            if (setupFont) Destroy(setupFont);
         }
         void OnGUI()
         {
@@ -691,7 +707,7 @@ namespace DigiPhant
             }
             float width = PanelWidth;
             GUI.DrawTexture(new Rect(0, 0, width + 20, Screen.height), Texture2D.blackTexture, ScaleMode.StretchToFill, false);
-            var labelStyle = new GUIStyle(GUI.skin.label) { wordWrap = true };
+            var labelStyle = new GUIStyle(GUI.skin.label) { font = SojuphantTypography.Body, wordWrap = true };
             void Label(string text) => GUILayout.Label(text, labelStyle, GUILayout.Width(width - 32));
             GUILayout.BeginArea(new Rect(10, 10, width, Screen.height - 20), GUI.skin.box);
             GetComponent<DigiPhantCameraPreview>()?.DrawInline(width - 20);
@@ -738,14 +754,13 @@ namespace DigiPhant
             if (age < 0 || age >= DrinkDuration) return;
             if (drinkText == null)
                 drinkText = new GUIStyle(GUI.skin.label)
-                { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.BoldAndItalic, clipping = TextClipping.Overflow };
-            drinkText.font = setupFont ? setupFont : GUI.skin.font;
+                { font = SojuphantTypography.Display, alignment = TextAnchor.MiddleCenter, clipping = TextClipping.Overflow };
             float left = showControls ? PanelWidth + 20 : 0;
             float width = Screen.width - left;
             drinkText.fontSize = Mathf.Clamp(Mathf.RoundToInt(width * .115f), 28, 104);
             float size = drinkText.fontSize;
             var title = new Rect(left, Screen.height * .68f, width, size * 1.25f);
-            const string message = "DRINK!!!";
+            string message = gameOwnsDrinkFeedback ? SojuphantGame.CheersMessage : "DRINK!!!";
             float fill = Mathf.SmoothStep(0, 1, Mathf.Clamp01(age / .53f));
             float alpha = 1 - Mathf.InverseLerp(.90f, DrinkDuration, age);
             var previous = GUI.color;
@@ -777,13 +792,14 @@ namespace DigiPhant
             if (!setupSkin)
             {
                 setupSkin = Instantiate(GUI.skin);
-                setupFont = Font.CreateDynamicFontFromOSFont(new[] { "Avenir Next", "Arial" }, 18);
-                if (setupFont) setupSkin.font = setupFont;
+                setupSkin.font = SojuphantTypography.Body;
+                setupSkin.label.font = setupSkin.box.font = setupSkin.toggle.font = SojuphantTypography.Body;
+                setupSkin.button.font = SojuphantTypography.Display;
+                setupSkin.label.fontStyle = setupSkin.button.fontStyle = setupSkin.toggle.fontStyle = FontStyle.Normal;
                 setupSkin.label.fontSize = 16;
                 setupSkin.label.normal.textColor = new Color(.91f, .95f, .97f);
                 setupSkin.label.wordWrap = true;
                 setupSkin.button.fontSize = 16;
-                setupSkin.button.fontStyle = FontStyle.Bold;
                 setupSkin.button.fixedHeight = 42;
                 setupButton = MakeButtonTexture(new Color(.95f, .91f, .81f));
                 setupHover = MakeButtonTexture(new Color(1f, .96f, .85f));
@@ -801,12 +817,11 @@ namespace DigiPhant
                     = new Color(.03f, .12f, .11f);
                 setupSkin.toggle.fontSize = 16;
                 setupSkin.toggle.fixedHeight = 32;
-                sectionHeading = new GUIStyle(setupSkin.label) { fontSize = 23, fontStyle = FontStyle.Bold };
+                sectionHeading = new GUIStyle(setupSkin.label) { font = SojuphantTypography.Display, fontSize = 24, fontStyle = FontStyle.Normal };
                 phaseHeading = new GUIStyle(sectionHeading)
                 { fontSize = 21, alignment = TextAnchor.MiddleLeft, padding = new RectOffset(15, 8, 4, 4) };
                 phaseHeading.normal.textColor = new Color(.06f, .13f, .17f);
                 wordmark = new GUIStyle(sectionHeading) { fontSize = 31 };
-                wordmark.fontStyle = FontStyle.BoldAndItalic;
                 wordmark.normal.textColor = new Color(1, .75f, .33f);
             }
 
@@ -847,6 +862,8 @@ namespace DigiPhant
             if (step == 1)
             {
                 DrawPhaseHeading("1   Choose a control mode");
+                if (gameOwnsDrinkFeedback)
+                    GUILayout.Label("Navigator brings the elephant to a basin. Trunk lowers the trunk. Drinker makes the sip gesture.");
                 roles.DrawMode();
                 GUILayout.Space(8);
                 if (roles.Active && GUILayout.Button("Continue"))

@@ -683,8 +683,159 @@ bridges can still send single-datagram previews. The webcam device capture
 settings and recording format are unchanged.
 
 A recognized Drinker gesture plays a short additive head dip and fills the
-**DRINK!!!** lettering upward. To preview it without the camera, open
-**Manual** and press **Simulate drink gesture**. The effect uses the existing
-head bone and returns control to the usual rig pose. The HUD uses warm
-instruction cards and role accents, and the drink cue is drawn over the
-game view for recording.
+**DRINK!!!** lettering upward in scenes that use the standalone controller.
+In the Savannah gameplay scene, the game plays the same animation with
+**CHEERS!** after an accepted station sip. The effect uses the existing head
+bone and appears in the Game view for recording.
+
+## Sojuphant Phases 4–6 gameplay
+
+The reference DigiPhant scene now includes a **Sojuphant Gameplay** root
+outside the Savannah generator root. It contains four instances of
+reusable station prefabs under `Assets/DigiPhant/Gameplay/` and a separate
+finish plane aligned with the existing arch. Soju, makgeolli and maekju
+use unbranded primitive bottles, illustrated English placards, visible liquid, and
+non-blocking basins. The navigation test still uses the original route.
+The original pre-Savannah scene backup is unchanged.
+
+### Play a run
+
+1. Open `Assets/DigiPhant/Scenes/DigiPhant.unity` and choose **Manual** for a
+   camera-free run. Use the Navigator's travel and steering controls to reach
+   a station. Stop when the gameplay card names the beverage.
+2. Select **Activate trunk** and move the trunk slider toward **Lower** until
+   the card says **Trunk ready**. Click **Simulate drink gesture**. The
+   liquid drains, the sign reads **SERVED**, the cup counter advances, and
+   **CHEERS!** plays with a synthesized chime. Try an early attempt to see
+   the relevant feedback. Completed stations stay completed until restart.
+3. In **Hybrid**, choose a single camera role and use the same manual
+   controls for the others. A camera Trunk uses the existing nose hold
+   and downward head displacement. A camera Drinker uses the existing
+   hand-to-mouth gesture. **Three Player** uses the same station logic
+   after group calibration. Solo Camera isolates a camera role and is
+   primarily for input testing.
+4. Follow the remaining path through the finish arch. You can skip every
+   station. A tipsy run settles into a grounded side collapse. A sober
+   run gives a head salute. The results card shows drinks, elapsed time
+   and **Play again**. Restart restores the rig, camera, start position,
+   station state and new-session data. Camera modes use the existing
+   neutral calibration after resetting position.
+
+To practice without traversing the route, enable **Show Gameplay Debug**
+on **Sojuphant Gameplay** in the Inspector during Play. **Practice next
+station** puts the elephant on the approach side of an unserved basin.
+**Test drink attempt** uses the same drinking conditions as a real gesture.
+Use the tipsiness override to inspect visual effects and **Test finish
+sequence** to preview the ending. Debug actions mark the exported run.
+
+### Implementation and recording
+
+- `SojuphantStation.cs` controls station range, placards, beacon and draining.
+  The station radius is configurable on each instance. The sign lettering
+  uses the bundled display font. The gameplay sounds and geometry are
+  procedural.
+- `SojuphantGame.cs` owns the run state and subscribes to the existing
+  `DrinkRequested` event. Range is measured horizontally from the travel
+  parent. Trunk threshold, grace and sip speed are Inspector settings.
+  Game timing starts at first movement or an accepted sip. The gameplay
+  HUD is separate from the live vision debug view.
+- `SojuphantPerformance.cs` attaches cheek blush and floating stars near
+  the head, and grounds the collapse against the course height using the
+  baked visible mesh. Locomotion is locked only after finishing. The camera
+  keeps its position, gently aims toward the finish pose, and returns on
+  restart. Tipsiness does not change control sensitivity or speed.
+- `SojuphantGameHud.cs` draws the gameplay and results cards. The only
+  changes in `DigiPhantController.cs` and `SojuphantRoles.cs` are the
+  feedback handoff, finish pose lock, HUD visibility and run reset.
+  `SojuphantGameplaySetup.cs` authors the prefab assets and saved scene.
+- The game saves readable JSON in `Recordings/SojuphantSessions/` on
+  completion, restart or Play exit. Logs include UTC session/finish times,
+  elapsed time, approaches, rejected attempts and reasons, station
+  completion duration, completed IDs, test-use flag and input mode. The
+  existing Game view MP4 recorder and mirrored preview remain in place.
+
+### Verification
+
+- The tracking Python suite passed all 23 tests.
+- Unity 6000.6.10f1 batch validators passed camera state, rig, movement,
+  role routing, Savannah package checks and the full 10-leg course with
+  finish runout. The route check includes camera follow, wall stopping,
+  retreat and reset. The gameplay validator also passed station approach
+  clearance, collaborative sip conditions, duplicate rejection, localized
+  tipsiness, mesh grounding, finish with zero drinks, reset and JSON.
+- A camera-free automated Play-mode test used the Manual role event to serve
+  the first station, crossed the finish plane, checked the travel lock and
+  exported JSON, then restarted and confirmed movement and station reset.
+  Unity's Search indexer logged an exception in the isolated test project
+  during startup. The gameplay smoke test completed successfully.
+- Live gesture timing, three-person calibration, the visual appearance of
+  the effects, chime playback and a new MP4 recording still need an
+  interactive check on the deployment Mac.
+
+## Bottle village art and fonts
+
+The reference scene contains three reusable bottle-house prefabs with 13
+placements outside the road. Soju and maekju use tinted URP Lit glass with
+a baked, box-projected Reflection Probe. Makgeolli uses an opaque glazed
+ceramic. Doors, illuminated window panes, ribbed caps, canopies and labeled
+signs make the silhouettes read as buildings. The main camera uses the
+scene's skybox background and retains its existing follow and framing.
+The existing visual fade includes bottle-house renderers that obscure the
+elephant.
+
+The road uses terracotta pavers, the surrounding ground uses sandy steppe,
+and the stations and buildings use sandstone and cedar. Color textures
+were generated with the built-in ImageGen tool from the prompt below and
+processed into repeatable 512 px base-color tiles and normal maps.
+All art assets, including the reusable house prefabs and baked reflection,
+are under `Assets/DigiPhant/Art/BottleVillage/`. The course generator's
+original package assets and the route and colliders are preserved.
+
+> Create a PBR base-color texture atlas for a stylized premium cozy 3D Unity
+> bottle village racing course. Square canvas with exactly four equal
+> quadrants, no gutter, no separators, 2x2 grid. Each quadrant is strictly
+> overhead flat orthographic material texture, evenly diffuse, no AO baked
+> shadows, no directional light, no lettering. TOP LEFT sun-baked reddish
+> terracotta stone paving with small softly beveled irregular brick and clay
+> tones, unmistakable surface details. TOP RIGHT ochre sandy steppe with fine
+> clay grit and softly scattered muted moss/dry grass flecks, low contrast.
+> BOTTOM LEFT warm handmade dark cedar wooden planks. BOTTOM RIGHT rugged
+> muted cream sandstone dry laid in small irregular bricks. Palette
+> sophisticated warm clay, honey, pale stone, wood. Fill every quadrant fully
+> all the way to the straight exact quadrant boundaries. No props, no
+> perspective. Texture detail modest and realistic, game art albedo.
+
+`Resources/SojuphantFonts` includes static Unity-imported OFL fonts and
+their licenses. `Village Sans` derives from Noto Sans KR and supplies UI
+body text. `Village Display` derives from Bricolage Grotesque and supplies
+English titles, buttons, calibration headings and the drink cue.
+No OS font installation is needed.
+[Noto Sans KR source](https://github.com/google/fonts/tree/main/ofl/notosanskr),
+[Bricolage Grotesque source](https://github.com/google/fonts/tree/main/ofl/bricolagegrotesque).
+
+To recreate the generated art, use **DigiPhant → Apply Bottle Village Art
+to Open Scene** from a saved Savannah scene. The menu re-creates the
+generated village hierarchy and rebakes the reflection when graphics are
+available. Use a scene copy for art experiments or before customizing the
+generated placements.
+
+Unity rendered the reference camera, the market and a course overview.
+The art inspection confirmed the baked cubemap, Korean and debug glyphs,
+base-color and normal maps, and collider-free decorations. The automated
+course and gameplay checks plus the Manual Play-mode smoke test also
+passed. Live camera input and performance capture were outside the art
+verification.
+
+The houses and drinking stations share three illustrated plaques. Soju
+uses pine and jade glass, makgeolli uses rice and a ceramic jug, and
+maekju uses hops and an amber bottle. The artwork is in
+`Assets/DigiPhant/Art/BottleVillage/Textures/* painted sign.png`.
+The built-in ImageGen prompt requested three front-facing, unbranded
+Korean market plaques with open centers for lettering and ornate frames
+on emerald, indigo and copper backgrounds. Each finished plaque includes
+English lettering composited with the bundled Bricolage Grotesque font.
+The `* lettered sign.png` textures show the base labels. After a sip,
+the station switches to the matching `* served sign.png` texture until
+restart. This keeps the lettering independent of Unity's live font atlas.
+Use **DigiPhant → Apply Bottle Village Signs to Open Scene** to reapply
+the sign artwork.

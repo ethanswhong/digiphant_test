@@ -79,8 +79,9 @@ in Unity **6000.6.10f1** (URP 17.6.0). The branch is `obstacle-course`.
    needs its own occluder configuration. Savannah is a reference test course
    and is not required for pose detection or gesture input.
 7. Use the existing virtual drink event as the bridge to the teammate's
-   game rules or visual feedback. The reference already plays an additive
-   head dip and a bottom-up **DRINK!!!** fill. Put the new graphic behind the
+   game rules or visual feedback. Without its gameplay subscriber, the
+   reference plays an additive head dip and a bottom-up **DRINK!!!** fill.
+   With the subscriber, accepted sips have the corresponding **CHEERS!** cue. Put the new graphic behind the
    same event and remove the old draw call if the new graphic replaces it,
    so the drink is announced once.
 
@@ -105,8 +106,9 @@ in Unity **6000.6.10f1** (URP 17.6.0). The branch is `obstacle-course`.
 locomotion component maps travel to world speed and the controller maps trunk
 input to the rig. `DrinkRequested` is a discrete virtual gesture attempt.
 Keep game-side rules such as stations, scoring or any accepted consumption in
-a separate subscriber. The current project has no station requirements
-wired to the event.
+a separate subscriber. The reference scene now includes an optional `SojuphantGame` subscriber
+that evaluates station requirements. Keep that subscriber and its HUD out
+of a vision-only merge when the destination has its own game rules.
 
 ## Vision pipeline and role behavior
 

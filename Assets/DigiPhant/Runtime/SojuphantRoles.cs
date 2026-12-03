@@ -526,6 +526,15 @@ namespace DigiPhant
             ResetDetector();
         }
 
+        internal void ResetGameplayInputs()
+        {
+            StopNavigation();
+            manualTrunk = 0;
+            manualTrunkActive = manualDrink = drinkPending = navigationBrake = false;
+            lastDrink = float.NegativeInfinity;
+            ResetGestureInputs();
+        }
+
         static float Map(float value, float deadZone, float fullScale) =>
             Mathf.Sign(value) * Mathf.InverseLerp(deadZone, fullScale, Mathf.Abs(value));
 

@@ -28,10 +28,13 @@ namespace DigiPhant
             locomotion = GetComponent<DigiPhantLocomotion>();
             foreach (var root in gameObject.scene.GetRootGameObjects())
             {
-                if (!root.name.StartsWith("Savannah Course [layout ", System.StringComparison.Ordinal)) continue;
-                foreach (var renderer in root.GetComponentsInChildren<MeshRenderer>())
+                bool course = root.name.StartsWith("Savannah Course [layout ", System.StringComparison.Ordinal);
+                Transform sceneryRoot = course ? root.transform : root.transform.Find("Bottle houses");
+                if (!sceneryRoot) continue;
+                foreach (var renderer in sceneryRoot.GetComponentsInChildren<MeshRenderer>())
                 {
-                    if (renderer.transform.parent == root.transform || renderer.transform.parent.name.StartsWith("Direction ", System.StringComparison.Ordinal))
+                    if (course && (renderer.transform.parent == root.transform
+                        || renderer.transform.parent.name.StartsWith("Direction ", System.StringComparison.Ordinal)))
                         continue;
                     var materials = renderer.sharedMaterials;
                     if (materials.Length == 0 || System.Array.Exists(materials, material => !material

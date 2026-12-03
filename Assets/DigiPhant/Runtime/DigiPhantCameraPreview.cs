@@ -381,7 +381,8 @@ namespace DigiPhant
             if (!showRoles && !guiding) return;
 
             if (setupZoneLabel == null)
-                setupZoneLabel = new GUIStyle(GUI.skin.label) { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
+                setupZoneLabel = new GUIStyle(GUI.skin.label)
+                { font = SojuphantTypography.Display, alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Normal };
             setupZoneLabel.fontSize = Mathf.Clamp((int)(image.width / 36), 12, 22);
             float band = setupZoneLabel.fontSize + 16;
             int count = showRoles ? 3 : 1;
@@ -418,7 +419,7 @@ namespace DigiPhant
             {
                 if (countdownLabel == null)
                     countdownLabel = new GUIStyle(GUI.skin.label)
-                    { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold };
+                    { font = SojuphantTypography.Display, alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Normal };
                 countdownLabel.fontSize = Mathf.Clamp((int)(image.height * .13f), 24, 64);
                 float height = countdownLabel.fontSize + 14;
                 var timer = new Rect(image.center.x - height / 2, image.y + band + 8, height, height);
@@ -456,7 +457,7 @@ namespace DigiPhant
             }
             if (poseCueLabel == null)
                 poseCueLabel = new GUIStyle(GUI.skin.label)
-                { alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Bold, wordWrap = true };
+                { font = SojuphantTypography.Body, alignment = TextAnchor.MiddleCenter, fontStyle = FontStyle.Normal, wordWrap = true };
             poseCueLabel.fontSize = Mathf.Clamp((int)(zone.width / 13), 12, 18);
             poseCueLabel.normal.textColor = !inFrame ? new Color(1, .73f, .56f)
                 : needsPose ? Color.white : RoleColors[atlasIndex];

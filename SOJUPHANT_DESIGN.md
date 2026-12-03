@@ -45,28 +45,48 @@ The Drinker uses the same hand from
 arming to completion, emits one attempt and rearms after that hand moves away.
 Manual and Hybrid route inputs through the same role signals.
 
-Future gameplay should subscribe to `DrinkRequested` and read the current
-travel and trunk state in the callback. The event represents an attempt,
-which a station may accept or reject.
+## Phases 4–6 gameplay
 
-## Phase 4 stations
+The Savannah scene includes four stations with original procedural basins,
+visible liquid, bilingual placards, and unbranded bottles.
 
-- Place large, well-like basins on both sides of the route. Keep the travel
-  lane and pivot areas clear and leave a comfortable approach from either
-  direction. Use an interaction zone that extends into the adjacent lane.
-- Give each basin a legible drink sign and a distinctive stylized container.
-  Candidate stations include Korean soju, makgeolli, and beer. Use clear shapes
-  and labels so performers can recognize them from the fixed camera.
-- Use a horizontal zone around each station and measure distance from the
-  elephant's travel root. Start prototyping with a 3–4 unit zone radius,
-  then tune from each approach. Light the station or show an indicator as
-  soon as the elephant is in range.
-- Count a successful virtual drink when a new `DrinkRequested` event arrives
-  while the elephant is in the zone and `TrunkLowered` is true. Allow the
-  Navigator to stop anywhere in the zone. The trigger should work without
-  aiming the trunk tip, gripping a glass, or touching a collider.
-- Give separate feedback for being in range, reaching the trunk position,
-  and a successful virtual sip. If zones overlap, select the nearest
-  available station deterministically and make that selection visible.
-- Later phases can add virtual consumption, tipsiness, and a theatrical
-  finish-line collapse. The Phase 2 scene exposes inputs and events only.
+| Station ID | Beverage | Approach |
+| --- | --- | --- |
+| `soju-entry` | Soju · 소주 | Beside the first westbound straight |
+| `makgeolli-west` | Makgeolli · 막걸리 | Outside the western straight |
+| `maekju-south` | Maekju · 맥주 | Outside the southern straight |
+| `soju-east` | Soju · 소주 | Outside the eastern straight |
+
+`SojuphantGame` subscribes to `DrinkRequested`. It accepts a virtual sip
+only in range of an unserved station, with a lowered active trunk (or its
+brief grace window), and at low travel speed. The travel root is the range
+reference. The default station radius is 5.2 units, the applied trunk
+position threshold is −0.42, grace is 0.40 seconds, and maximum
+sip speed is 0.9 units per second. The nearest unserved basin takes
+precedence when zones overlap. A served station stays served for the run.
+
+An accepted sip drains the animated liquid, marks the placard **SERVED**,
+plays an original synthesized chime and displays **CHEERS!** with the existing
+head dip and fill effect. Rejected gestures show the reason. The HUD keeps the
+drink count, visual tipsiness, and timer separate from pose debugging.
+
+Tipsiness changes the size of two locally attached cheek patches and
+introduces floating stars at higher progress. It leaves travel speed,
+steering and gestures intact. Crossing the decorated finish plane from the
+route side ends the run regardless of drinks served. A tipsy finish rolls
+the visual rig sideways and keeps its baked mesh above the course floor.
+A sober finish gives a small head salute. **Play again** restores the
+starting pose, camera, empty session log and all four stations.
+
+Each run has its own JSON file with UTC timestamps, mode, station IDs,
+approaches, accepted and rejected attempts with reasons, station durations
+and completion time. Debug actions mark the run as such in the export.
+Manual, Solo, Hybrid and Three Player use the same gameplay subscriber.
+
+The automated checks passed the full route, all four station approaches,
+sip gating and duplicate rejection, and both finish outcomes. A separate
+camera-free Play-mode smoke test exercised a manual sip, a finish crossing,
+JSON export and restart. Live performer timing, the rendered finish and
+audio, and a fresh performance recording remain interactive checks. See
+[the setup guide](DIGIPHANT_SETUP.md#sojuphant-phases-46-gameplay) for the
+test steps and modified files.
