@@ -11,9 +11,11 @@ namespace DigiPhant.Editor
     {
         public static void RunAll() { DigiPhantSetup.Validate(); Run(); ValidateSavannahNavigation(); }
 
-        public static void ValidateSavannahNavigation()
+        public static void ValidateSavannahNavigation() => ValidateSavannahNavigation(DigiPhantSetup.ScenePath);
+
+        internal static void ValidateSavannahNavigation(string scenePath)
         {
-            var scene = EditorSceneManager.OpenScene(DigiPhantSetup.ScenePath);
+            var scene = EditorSceneManager.OpenScene(scenePath);
             var course = scene.GetRootGameObjects().SingleOrDefault(root => root.name == SavannahCourseGenerator.RootName);
             if (!course) return;
 
@@ -117,7 +119,7 @@ namespace DigiPhant.Editor
                     && locomotion.MovementBlockReason == null, "Could not back away from the wall");
                 Debug.Log($"DIGIPHANT_SAVANNAH_NAVIGATION_OK | {(roles ? "Sojuphant Manual" : "legacy sliders")} | {route.Length - 1} legs plus finish runout | maximum waypoint radius {maxRadius:F2} | camera, reset, wall stop and retreat");
             }
-            finally { EditorSceneManager.OpenScene(DigiPhantSetup.ScenePath); }
+            finally { EditorSceneManager.OpenScene(scenePath); }
         }
         public static void Run()
         {

@@ -6369,7 +6369,7 @@ MonoBehaviour:
     handSwitchDelay: 0.35
     trunkNoseRadius: 0.55
     trunkNoseReleaseSlack: 0.2
-    trunkOcclusionGrace: 0.28
+    trunkOcclusionGrace: 0.4
     trunkDisplacementDeadZone: 0.008
     trunkUpRange: 0.065
     trunkDownRange: 0.085
@@ -6382,7 +6382,7 @@ MonoBehaviour:
     drinkAway: 0.75
     drinkHold: 0.18
     drinkCooldown: 1.5
-  recalibrationSensitivity: 0.35
+  recalibrationSensitivity: 0.18
   recalibrateOnRoleChange: 1
 --- !u!4 &557435876
 Transform:

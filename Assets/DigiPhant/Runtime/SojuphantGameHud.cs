@@ -7,9 +7,13 @@ namespace DigiPhant
     {
         static readonly Color Ink = new Color(.06f, .13f, .16f), Cream = new Color(1, .94f, .80f);
         static readonly Color Mint = new Color(.48f, .91f, .73f), Gold = new Color(1, .69f, .26f);
+        static readonly Color Violet = new Color(.20f, .094f, .30f, .96f);
+        static readonly Color Candy = new Color(.99f, .55f, .78f);
+        static readonly Color Vanilla = new Color(1, .85f, .54f);
 
         SojuphantGame game;
-        GUIStyle title, body, button;
+        GUIStyle title, body, button, badge;
+        bool Festival => game.controller.festivalTheme;
 
         void Awake() => game = GetComponent<SojuphantGame>();
 
@@ -21,20 +25,36 @@ namespace DigiPhant
                 title = Style(25, SojuphantTypography.Display, FontStyle.Normal);
                 body = Style(16, SojuphantTypography.Body, FontStyle.Normal);
                 button = new GUIStyle(GUI.skin.button) { font = SojuphantTypography.Display, fontSize = 16, fixedHeight = 35, fontStyle = FontStyle.Normal };
+                badge = new GUIStyle(title) { fontSize = 17, alignment = TextAnchor.MiddleCenter, wordWrap = false };
             }
             float left = game.controller.GameplayViewportLeft;
             float viewportWidth = Screen.width - left;
             if (viewportWidth < 130) return;
-            float width = Mathf.Min(305, viewportWidth - 24);
+            float width = Mathf.Min(Festival ? 330 : 305, viewportWidth - 24);
             if (game.Finished) { DrawResults(left, viewportWidth); return; }
             var card = new Rect(Screen.width - width - 12, 12, width, game.Nearby ? 147 : 118);
-            Fill(card, Ink);
-            Fill(new Rect(card.x, card.y, card.width, 4), Mint);
-            Label(card, 9, $"SOJUPHANT  ·  {game.Drinks}/{game.TotalStations} served", title, Cream);
+            Panel(card, Festival ? Candy : Mint);
+            if (Festival && width >= 245)
+            {
+                Label(card, 9, "SOJUPHANT", title, Vanilla);
+                var counter = new Rect(card.xMax - 96, card.y + 12, 84, 31);
+                Round(counter, new Color(.37f, .18f, .47f), 11);
+                badge.normal.textColor = Candy;
+                GUI.Label(counter, $"{game.Drinks}/{game.TotalStations} served", badge);
+            }
+            else Label(card, 9, $"SOJUPHANT  ·  {game.Drinks}/{game.TotalStations} served", title, Cream);
             Label(card, 39, $"Tipsiness  {Mathf.RoundToInt(game.Tipsiness * 100)}%   •   {TimeLabel(game.Elapsed)}", body, Cream);
             var bar = new Rect(card.x + 12, card.y + 66, card.width - 24, 7);
-            Fill(bar, new Color(.21f, .32f, .34f));
-            Fill(new Rect(bar.x, bar.y, bar.width * game.Tipsiness, bar.height), Gold);
+            if (Festival)
+            {
+                Round(bar, new Color(.41f, .25f, .48f), 4);
+                if (game.Tipsiness > 0) Round(new Rect(bar.x, bar.y, bar.width * game.Tipsiness, bar.height), Vanilla, 4);
+            }
+            else
+            {
+                Fill(bar, new Color(.21f, .32f, .34f));
+                Fill(new Rect(bar.x, bar.y, bar.width * game.Tipsiness, bar.height), Gold);
+            }
             if (game.Nearby)
             {
                 var station = game.Nearby;
@@ -59,12 +79,12 @@ namespace DigiPhant
                     {
                         float angle = i * Mathf.PI / 4;
                         Vector2 point = message.center + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle) * .6f) * spread;
-                        Fill(new Rect(point.x, point.y, 5, 9), i % 2 == 0 ? Gold : Mint);
+                        Fill(new Rect(point.x, point.y, 5, 9), i % 2 == 0 ? Gold : Festival ? Candy : Mint);
                     }
                 }
                 else
                 {
-                    Fill(message, Ink);
+                    Panel(message, Candy);
                     Label(message, 8, game.Feedback, body, Cream);
                 }
             }
@@ -92,8 +112,7 @@ namespace DigiPhant
         {
             float width = Mathf.Min(420, viewportWidth - 24);
             var card = new Rect(left + (viewportWidth - width) / 2, 20, width, 173);
-            Fill(card, Ink);
-            Fill(new Rect(card.x, card.y, width, 5), Gold);
+            Panel(card, Festival ? Candy : Gold);
             Label(card, 13, game.Drinks > 0 ? "What a finish!" : "Steady on your feet!", title, Gold);
             Label(card, 51, $"{game.Drinks}/{game.TotalStations} drinks served   •   {TimeLabel(game.Elapsed)}", body, Cream);
             Label(card, 81, game.ExportedPath == null ? "Run complete" : "Session data saved", body, Mint);
@@ -118,6 +137,22 @@ namespace DigiPhant
             GUI.DrawTexture(rect, Texture2D.whiteTexture);
             GUI.color = previous;
         }
+
+        void Panel(Rect rect, Color trim)
+        {
+            if (Festival)
+            {
+                Round(new Rect(rect.x, rect.y + 4, rect.width, rect.height), new Color(.09f, .035f, .15f, .7f), 16);
+                Round(rect, trim, 16);
+                Round(new Rect(rect.x + 2, rect.y + 3, rect.width - 4, rect.height - 5), Violet, 14);
+                return;
+            }
+            Fill(rect, Ink);
+            Fill(new Rect(rect.x, rect.y, rect.width, 4), trim);
+        }
+
+        static void Round(Rect rect, Color color, float radius) =>
+            GUI.DrawTexture(rect, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, color, 0, radius);
 
         static string TimeLabel(float seconds)
         {

@@ -585,7 +585,7 @@ wrist’s fallback baseline.
 Nose activation continues to use forgiving shoulder-width-normalized
 proximity, optional Hand Landmarker pinch evidence, and an estimated nose
 position from eyes and mouth when the nose is hidden. The entry radius is
-.55 shoulder widths, with .20 extra release margin and .28 seconds of
+.55 shoulder widths, with .20 extra release margin and .40 seconds of
 tracking-loss tolerance. Crossed arms remain optional.
 
 Under **DigiPhant Controls → DigiPhant Controller → Gestures**, adjust
@@ -621,10 +621,13 @@ person in each zone. The position marker is between the shoulders in
 
 The large preview stays open for calibration. The Navigator holds the
 chosen wrist at a comfortable middle height, and the Trunk Controller holds
-their nose and looks straight ahead. When all three players and the required
-landmarks are visible, a five-second countdown starts automatically on the
-preview. If tracking stays lost or is missing at the end, the countdown
-restarts once everyone is ready. **Pause auto-calibration** stops it manually.
+their nose and looks straight ahead. When the Navigator and Trunk pose are
+seen within the same short window, the five-second countdown can start
+automatically even if they appear in different frames. Use **Start neutral
+calibration** to start it manually. Temporary losses do not interrupt the
+countdown. Unity averages valid observations collected during the countdown
+and reports which required input still needs samples if it cannot save
+neutral. **Pause auto-calibration** stops it manually.
 After calibration, the preview returns to the side panel. **Reassign people** clears the
 previous roles and lets players stand in the labeled zones again.
 
@@ -651,14 +654,17 @@ from already detected performers is accepted. The preview reports
 the bridge rotates between them. Solo and Hybrid keep the existing full-frame
 path. Recovery adds inference work only when a three-player pose is missing.
 
-After the group locks, role indicators tolerate a dropout of about a quarter
-second. Neutral calibration can combine real observations from slightly
-different frames, up to .20 seconds apart. During play, the last valid
-Navigator travel/steering command decays toward zero over .20 seconds if
-tracking drops. Overlapping performers do not get this motion grace period.
-Long gaps stop travel and require the same wrist back at neutral before travel
-resumes. Trunk uses its existing brief occlusion grace and easing. Drinking
-events require real observations.
+Role indicators can tolerate a dropout of about a quarter second. Neutral
+calibration uses at least three valid observations for each required
+signal. The wrist and face signals can be collected on different frames.
+Trunk wrist samples contribute only while that hand is holding the nose.
+The Drinker uses live observations and requires no neutral reference.
+The default **Recalibration sensitivity** is 18%. During play, a lost
+Navigator wrist or head-roll input holds the last valid command for up
+to 0.10 seconds, then blends toward zero by 0.40 seconds. The Trunk's
+occlusion tolerance is 0.40 seconds with the same short hold. Contested
+role zones stop movement, and longer wrist losses require the same
+wrist back at neutral. Drinking events require real observations.
 
 ### Camera presentation and tracking settings
 
@@ -839,3 +845,126 @@ the station switches to the matching `* served sign.png` texture until
 restart. This keeps the lettering independent of Unity's live font atlas.
 Use **DigiPhant → Apply Bottle Village Signs to Open Scene** to reapply
 the sign artwork.
+
+## Festival preview scene
+
+Open `Assets/DigiPhant/Scenes/Sojuphant_Festival.unity` for the optional
+festival scene. `DigiPhant.unity` remains the bottle village from the
+`obstacle-course` checkpoint at `c0372bc`. The festival scene shares the
+same route, travel root, camera follow offset, playable floor colliders,
+stations, role controls and input pipeline. Its rounded purple road and
+illuminated curbs are presentation meshes over the flat course. The
+usual camera framing and the four station interaction rings still apply.
+
+The handmade meshes and Unity prefabs are in
+`Assets/DigiPhant/Art/Festival/`. The scene includes articulated
+bottle gondolas, layered floating rocks, sakura trees, curved tile roofs,
+lanterns, pennants, pavilion courtyards, lantern bridges, fountain bottles and waterfall
+meshes. The existing illustrated station plates keep their **SERVED**
+state and have a back and sidewall mesh traced from the texture's alpha
+silhouette. A separate extruded marquee sits above the finish. The
+drinking liquid and pour share the same stop and reset behavior.
+
+The scene enables a festival skin for setup, play and results, and uses
+URP bloom, a scene color grade and a baked reflection probe. The overcast
+twilight panorama was generated with the built-in ImageGen tool with
+this prompt. All foreground structures are real Unity meshes.
+
+> Create a 2:1 horizontal equirectangular 360 environment skybox panorama
+> texture for a high-end stylized cozy 3D Korean fantasy festival racing
+> game. Sky only, no signs, no silhouettes, no rooftops, no ground, no
+> stars, no text. Soft layered lavender and sapphire twilight in the
+> zenith, pink peach sunset washing the equatorial horizon. Clusters of
+> softly sculpted rose-pink volumetric cumulus, balanced negative space,
+> little delicate warm cloud edge lighting and streaks. A small pale
+> glowing sun just above the horizon around x=75%, subtle halo. Soft lilac
+> fog and dreamy cotton clouds in the lower hemisphere to suit a floating
+> islands game. Natural clouds with high detail but balanced saturation to
+> support colorful neon props in front. Both horizontal ends connect
+> seamlessly with soft lavender haze, especially at horizon. Flat full
+> canvas environment map (equator centered vertically); cinematic game art.
+
+Use **DigiPhant → Build Festival Preview Scene** to regenerate the preview
+copy from the bottle village. Duplicate the variant before making manual
+art edits that you want to retain through a rebuild. Use **DigiPhant →
+Validate Festival Preview Scene** to check the art bindings, the full
+course, drinking interactions and reset on the festival variant itself.
+
+Unity 6000.6.10f1 rendered the game camera, the market and the finish arch
+in an isolated copy. The festival validator passed all ten route legs and
+the finish runout, camera following, collision stop and retreat, station
+clearance and served-state reset. A separate Manual Play-mode check
+confirmed that a sip reaches the game, crossing the finish exports JSON,
+and restart restores the starting state. The batch editor did not
+produce an interactive HUD screenshot. Live camera, recording, and
+frame-rate checks on the target machine remain separate.
+
+## In-game vision debugging
+
+Vision debugging starts enabled each time you enter Play mode. Use the
+**DEBUG ON · Turn off** button in the upper-right corner of the Game view
+to hide the cards. The button stays visible and turns the cards back on
+when clicked again. The optional **Details** button opens the full metric
+list and wrist tuning. **F8** also toggles the cards while the Game view
+has focus. In camera-based modes, the cards show the motion readout in
+large type and the readiness check with its **MIN** or **MAX** threshold
+below it. Each card identifies the source or reference, the resulting
+command, and the current stop or trigger state. In Three Player, read the
+cards in the same order as the mirrored zones. The amber **LAST DROP**
+retains the failing check and its value for 2.5 seconds after recovery
+while the motion readout stays live. During calibration the large camera
+preview is fitted below the cards.
+Turn debugging off before performance recording to keep the numeric
+cards out of the capture. The toggle itself stays visible.
+
+The Navigator uses head-roll and wrist confidence. The Trunk Controller
+uses the hand-to-nose distance, nose-hold confidence and face or wrist
+height confidence. The Drinker in group mode needs a fresh assigned pose
+and has no neutral gesture requirement. If the bridge rejects a detected
+body before assignment, its card can show the actual bridge confidence
+against 0.50. That bridge value is the lowest confidence among both
+shoulders in Upper body mode, or among shoulders and hips in Full body
+mode. Older bridge packets still show the assignment status. Stop and
+reconnect the camera in Unity to use the updated local bridge.
+
+The Navigator's large number is the selected wrist's height change
+relative to neutral. The lower rows show the gained input, dead zone,
+travel and turn commands, speed, and the stop reason when available.
+The Trunk Controller's number is signed vertical displacement from
+neutral, estimated from the face and nose-holding wrist, with target
+and applied trunk position separately. Both roles show raw height
+before neutral is saved. The Drinker card shows hand-to-mouth distance
+in shoulder widths, the near and direct thresholds, and the hold state.
+A pose-only distance is identified explicitly if a hand is visible but
+unmatched. A dash means there is no current measurement for that card.
+
+The Navigator's wrist moves the elephant relative to its saved neutral
+height. A wrist above the shoulder line can still be inside its calibrated
+dead zone. The overlay shows the two anatomical wrists, normalized screen
+Y (zero at the top), signal heights and confidence, the selected signal
+and its neutral, gained displacement, and final travel, steering and
+speed. The motion status indicates a calibration gate, tracking loss, an
+active stop, or a physical movement block as appropriate. The preview
+also draws detections that did not qualify for a role, so visible dots
+alone do not establish that the Navigator is supplying input. Full-body
+tracking may reject a pose with missing hips. Select **Use upper-body
+tracking** if your framing cuts them off, then recalibrate.
+
+For a Navigator-only correction, hold either wrist at a comfortable
+resting level and click **Set left wrist neutral** or **Set right wrist
+neutral**. This reassigns the control wrist and its height without
+recalibrating head roll or the other roles. Raise and hold that same wrist
+to check for sustained positive input. Lower it below neutral to check
+reverse. If the gained delta barely crosses the dead zone, raise
+**Navigator sensitivity** in the overlay. The change lasts for the
+current Play session.
+
+Unity normally reads the Pose wrist feature. If that feature becomes
+unavailable, Unity can use the same wrist's shoulder-relative feature
+when it was also visible at calibration, subtracting the matching
+neutral before mapping speed. **Bridging a brief wrist gap** means the
+last trusted input is momentarily being held or blended toward zero.
+A longer gap or a contested role stops travel and requires the assigned
+wrist at neutral before resuming. The same short dropout treatment
+applies in Solo, Hybrid and Three Player. The existing head-roll angles,
+gesture thresholds and drink events still use their role-specific rules.

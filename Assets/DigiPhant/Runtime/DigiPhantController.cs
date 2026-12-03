@@ -30,6 +30,8 @@ namespace DigiPhant
         public int handProtocol;
         public string roleSetup;
         public int rolesAssigned, roleLaneMask, roleConflictMask, rolePresenceMask, detectedPeople, usablePeople, recoveredPeople, roleRevision;
+        public float[] poseCandidateConfidence;
+        public float poseCandidateCutoff;
         public string session;
         public int performerCount;
         public bool upperBodyOnly;
@@ -93,6 +95,7 @@ namespace DigiPhant
         Transform drinkHead;
         float controlTime, drinkStarted = float.NegativeInfinity;
         bool gameOwnsDrinkFeedback, gamePoseLocked;
+        public bool festivalTheme;
         internal bool GameplayHudReady => roles && roles.Active && (!showControls || modeConfirmed)
             && !cameraSettings && (gamePoseLocked || inputMode != InputMode.Camera
                 || GetComponent<DigiPhantCameraPreview>()?.HasLiveFrame == true
@@ -102,11 +105,17 @@ namespace DigiPhant
         GUIStyle drinkText;
         string roleSetup;
         int rolesAssigned, roleLaneMask, roleConflictMask, rolePresenceMask, detectedPeople, usablePeople, recoveredPeople, roleRevision;
-        [Range(0, 1)] public float recalibrationSensitivity = .35f;
+        float[] poseCandidateConfidence;
+        float poseCandidateCutoff;
+        [Range(0, 1)] public float recalibrationSensitivity = .18f;
         public bool recalibrateOnRoleChange = true;
         bool groupCalibrationPaused, showGroupTuning;
         float recalibrationNoticeUntil;
-        float groupReadySince = -1, groupLastReady = -1;
+        float groupReadySince = -1;
+        readonly float[] groupReadyAt = { -1000, -1000 };
+        readonly SojuphantNeutralSamples[] calibrationSamples =
+            { new SojuphantNeutralSamples(), new SojuphantNeutralSamples(), new SojuphantNeutralSamples(), new SojuphantNeutralSamples() };
+        bool calibrationHandProtocol;
         const float GroupCountdownSeconds = 5;
         bool SelectingRoles => roles && roles.Mode == SojuphantMode.ThreePlayer && inputMode == InputMode.Camera;
 
@@ -118,7 +127,14 @@ namespace DigiPhant
             public string roleSetup;
         }
         bool modeConfirmed, cameraSettings;
-        bool showPoseDebug;
+        internal bool VisionDebugEnabled { get; private set; } = true;
+        bool showVisionDetails;
+        Vector2 visionDebugScroll;
+        GUISkin visionDebugSkin;
+        GUIStyle visionMetricNumber, visionMetricCaption, visionMetricDetail;
+        const float VisionTop = 69, VisionHeader = 31, VisionCardHeight = 242;
+        readonly VisionGateMetric[] lastVisionFailure = new VisionGateMetric[3];
+        readonly float[] visionFailureUntil = new float[3];
         int lastSetupStep;
         GUISkin setupSkin;
         GUIStyle sectionHeading, wordmark, phaseHeading;
@@ -132,7 +148,8 @@ namespace DigiPhant
             if (Application.isPlaying && !Application.isBatchMode && GetComponent<DigiPhantRecording>() == null)
                 gameObject.AddComponent<DigiPhantRecording>();
             modeConfirmed = cameraSettings = false;
-            showPoseDebug = false;
+            VisionDebugEnabled = true;
+            showVisionDetails = false;
             lastSetupStep = 0;
             previousCount = performerCount;
             previousUpperBodyOnly = upperBodyOnly;
@@ -257,8 +274,9 @@ namespace DigiPhant
         {
             roleSetup = null;
             rolesAssigned = roleLaneMask = roleConflictMask = rolePresenceMask = detectedPeople = usablePeople = recoveredPeople = roleRevision = 0;
+            poseCandidateConfidence = null;
             groupCalibrationPaused = false;
-            groupReadySince = groupLastReady = -1;
+            ResetGroupReadiness();
             nextCountRequest = 0;
         }
 
@@ -304,11 +322,14 @@ namespace DigiPhant
                 if (frame.roleRevision > roleRevision)
                 {
                     roleRevision = frame.roleRevision;
+                    if (CalibrationPending) ClearCalibrationSamples();
                     if (recalibrateOnRoleChange)
                     {
-                        InvalidateCalibration();
+                        // A confirmed reassignment must not mix two people's
+                        // neutral poses. Restart the sample window, not the timer.
+                        if (!CalibrationPending) InvalidateCalibration();
                         roles.ResetGestureInputs();
-                        groupReadySince = groupLastReady = -1;
+                        ResetGroupReadiness();
                         recalibrationNoticeUntil = now + 4;
                         for (int i = 0; i < lastSeen.Length; i++) lastSeen[i] = -1000;
                     }
@@ -319,6 +340,12 @@ namespace DigiPhant
                 rolePresenceMask = frame.rolePresenceMask & 7;
                 recoveredPeople = Mathf.Clamp(frame.recoveredPeople, 0, 2);
                 usablePeople = Mathf.Clamp(frame.usablePeople, 0, 4);
+            }
+            bool collectNeutral = CalibrationPending && now <= calibrationDeadline && roles && roles.Active;
+            if (collectNeutral && calibrationHandProtocol != (frame.handProtocol == 1))
+            {
+                calibrationHandProtocol = frame.handProtocol == 1;
+                ClearCalibrationSamples();
             }
             if (!CachingGroupNeutral)
             {
@@ -362,8 +389,16 @@ namespace DigiPhant
                 }
                 for (int k = 0; k < 6; k++)
                 { values[i, k] = Mathf.Clamp(p.values[k], -3, 3); confidence[i, k] = p.confidence[k]; }
+                if (collectNeutral && i < performerCount && !GroupZoneContested(p.slot))
+                    calibrationSamples[i].Add(p, calibrationHandProtocol, p.slot == roles.CameraSlot(SojuphantRole.Trunk),
+                        minimumConfidence, gestures.trunkNoseRadius);
             }
             detectedPeople = Mathf.Clamp(frame.detectedPeople, 0, 4);
+            poseCandidateConfidence = frame.poseCandidateConfidence?.Length == 4
+                && !Array.Exists(frame.poseCandidateConfidence, quality => !Finite(quality) || quality < -1 || quality > 1)
+                && Finite(frame.poseCandidateCutoff) && frame.poseCandidateCutoff > 0 && frame.poseCandidateCutoff <= 1
+                ? frame.poseCandidateConfidence : null;
+            poseCandidateCutoff = frame.poseCandidateCutoff;
             HandProtocol = frame.handProtocol == 1;
             ReceivedFrames++;
             LastCameraPacket = now;
@@ -413,6 +448,15 @@ namespace DigiPhant
             for (int k = 0; k < 6; k++) if (confidence[i, k] >= minimumConfidence) return true;
             return false;
         }
+
+        internal float PeakPoseConfidence(int slot, float now)
+        {
+            int index = slot - 1;
+            if (!HasCurrentPoseSample(index, now)) return 0;
+            float peak = 0;
+            for (int k = 0; k < 6; k++) peak = Mathf.Max(peak, confidence[index, k]);
+            return peak;
+        }
         public void ReassignPeople()
         {
             ClearTracking();
@@ -446,7 +490,7 @@ namespace DigiPhant
         internal bool GroupZoneContested(int slot) => SelectingRoles && (roleConflictMask & (1 << (slot - 1))) != 0;
 
         internal bool CanBridgeGroupGap(int slot) =>
-            SelectingRoles && rolesAssigned == 3 && !GroupZoneContested(slot);
+            SelectingRoles && IsCalibrated && !GroupZoneContested(slot);
 
         internal bool TryHeadRoll(int slot, float now, out float raw, out float confidence, out float delta)
         {
@@ -494,7 +538,7 @@ namespace DigiPhant
             return quality > 0;
         }
 
-        bool CachingGroupNeutral => SelectingRoles && !IsCalibrated && rolesAssigned == 3 && !string.IsNullOrEmpty(roleSetup);
+        bool CachingGroupNeutral => SelectingRoles && !IsCalibrated && !string.IsNullOrEmpty(roleSetup);
 
         bool HasCurrentPoseSample(int index, float now) => index >= 0 && index < performerCount
             && (lastSeen[index] == LastCameraPacket && now - lastSeen[index] <= trackingTimeout
@@ -513,51 +557,88 @@ namespace DigiPhant
         }
         public void BeginCalibrationCountdown(float now, float seconds = 10)
         {
-            if (inputMode != InputMode.Camera) return;
+            if (inputMode != InputMode.Camera || CalibrationPending) return;
             InvalidateCalibration();
             ResetControls();
+            ClearCalibrationSamples();
+            calibrationHandProtocol = HandProtocol;
             calibrationDeadline = now + seconds;
             Status = "Get into your neutral pose and hold still.";
         }
         public void CancelCalibrationCountdown()
         {
             calibrationDeadline = -1;
+            ClearCalibrationSamples();
             Status = "Calibration cancelled. Set neutral pose when ready.";
         }
         public void UpdateCalibrationCountdown(float now)
         {
             if (!CalibrationPending || now < calibrationDeadline) return;
             calibrationDeadline = -1;
-            CalibrateAt(now);
+            if (!roles || !roles.Active)
+            {
+                CalibrateAt(now);
+                return;
+            }
+            var averaged = new PerformerFrame[performerCount];
+            for (int i = 0; i < averaged.Length; i++) averaged[i] = calibrationSamples[i].Average(i + 1);
+            if (roles.AveragedCalibrationIssue(averaged, calibrationHandProtocol) is string issue)
+            {
+                Status = "Calibration needs more samples. " + issue;
+                ResetGroupReadiness();
+                return;
+            }
+            Array.Clear(neutral, 0, neutral.Length);
+            Array.Clear(neutralRoll, 0, neutralRoll.Length);
+            for (int i = 0; i < averaged.Length; i++)
+            {
+                for (int k = 0; k < 6; k++) neutral[i, k] = averaged[i].values[k];
+                neutralRoll[i] = averaged[i].headRoll?[0] ?? 0;
+            }
+            roles.CaptureGestureNeutral(now, averaged);
+            IsCalibrated = true;
+            Status = "Neutral pose saved from averaged samples.";
+        }
+
+        void ClearCalibrationSamples()
+        {
+            foreach (var slot in calibrationSamples) slot.Clear();
+        }
+
+        void ResetGroupReadiness()
+        {
+            groupReadySince = -1;
+            for (int i = 0; i < groupReadyAt.Length; i++) groupReadyAt[i] = -1000;
         }
 
         string GroupCalibrationIssue(float now)
         {
             if (!HasCurrentPoseSample(0, now) || !IsTracked(1, now)
-                || !HasCurrentPoseSample(1, now) || !IsTracked(2, now)
-                || !HasCurrentPoseSample(2, now) || !IsTracked(3, now))
-                return "Keep all three players visible.";
+                || !HasCurrentPoseSample(1, now) || !IsTracked(2, now))
+                return "Show the Navigator and Trunk Controller to collect neutral.";
             return roles.CalibrationIssue(now);
         }
 
         internal void UpdateGroupCalibration(float now)
         {
-            if (IsCalibrated || groupCalibrationPaused) return;
-            bool ready = GroupCalibrationIssue(now) == null;
-            if (ready)
-            {
-                if (groupReadySince < 0) groupReadySince = now;
-                groupLastReady = now;
-            }
-            else groupReadySince = -1;
-
             if (CalibrationPending)
             {
-                if (!ready && (now - groupLastReady >= .45f || now >= calibrationDeadline))
-                    CancelCalibrationCountdown();
-                else if (ready) UpdateCalibrationCountdown(now);
+                UpdateCalibrationCountdown(now);
+                return;
             }
-            else if (ready && now - groupReadySince >= .35f)
+            if (IsCalibrated || groupCalibrationPaused) return;
+            bool ready = true;
+            for (int i = 0; i < groupReadyAt.Length; i++)
+            {
+                int slot = i + 1;
+                if (GroupZoneContested(slot)) groupReadyAt[i] = -1000;
+                else if (HasCurrentPoseSample(i, now) && roles.CalibrationIssue(now, (SojuphantRole)i) == null)
+                    groupReadyAt[i] = lastSeen[i];
+                ready &= now - groupReadyAt[i] <= .85f;
+            }
+            if (!ready) groupReadySince = -1;
+            else if (groupReadySince < 0) groupReadySince = now;
+            else if (now - groupReadySince >= .18f)
                 BeginCalibrationCountdown(now, GroupCountdownSeconds);
         }
         public void Calibrate() => CalibrateAt(Time.realtimeSinceStartup);
@@ -663,16 +744,13 @@ namespace DigiPhant
             if (SelectingRoles)
             {
                 var preview = GetComponent<DigiPhantCameraPreview>();
-                if (modeConfirmed && !cameraSettings && rolesAssigned == 3 && preview && preview.HasLiveFrame)
+                if (CalibrationPending || modeConfirmed && !cameraSettings && preview && preview.HasLiveFrame)
                     UpdateGroupCalibration(now);
-                else
-                {
-                    if (CalibrationPending) CancelCalibrationCountdown();
-                    groupReadySince = groupLastReady = -1;
-                }
+                else ResetGroupReadiness();
             }
             else UpdateCalibrationCountdown(now);
             ApplyControls(now, Time.deltaTime);
+            if (VisionDebugEnabled && inputMode == InputMode.Camera && roles && roles.Active) CaptureVisionFailures(now);
             var stageCamera = Camera.main;
             if (stageCamera != null)
             {
@@ -692,19 +770,24 @@ namespace DigiPhant
             ResetControls();
             if (setupSkin) Destroy(setupSkin);
             setupSkin = null;
+            if (visionDebugSkin) Destroy(visionDebugSkin);
+            visionDebugSkin = null;
             if (setupButton) Destroy(setupButton);
             if (setupHover) Destroy(setupHover);
             if (setupPressed) Destroy(setupPressed);
         }
         void OnGUI()
         {
+            bool drawVision = Application.isPlaying && (enableSojuphant || roles && roles.Active);
             if (roles && roles.Active) DrawDrinkFeedback();
-            if (!showControls) return;
             if (roles && roles.Active)
             {
-                DrawSojuphantSetup();
+                if (showControls) DrawSojuphantSetup();
+                if (drawVision) DrawVisionDebug();
                 return;
             }
+            if (drawVision) DrawVisionDebug();
+            if (!showControls) return;
             float width = PanelWidth;
             GUI.DrawTexture(new Rect(0, 0, width + 20, Screen.height), Texture2D.blackTexture, ScaleMode.StretchToFill, false);
             var labelStyle = new GUIStyle(GUI.skin.label) { font = SojuphantTypography.Body, wordWrap = true };
@@ -766,14 +849,14 @@ namespace DigiPhant
             var previous = GUI.color;
             drinkText.normal.textColor = new Color(.04f, .09f, .12f, .92f * alpha);
             GUI.Label(new Rect(title.x + 2, title.y + 5, title.width, title.height), message, drinkText);
-            drinkText.normal.textColor = new Color(1, .95f, .81f, alpha);
+            drinkText.normal.textColor = festivalTheme ? new Color(1, .88f, .99f, alpha) : new Color(1, .95f, .81f, alpha);
             GUI.Label(title, message, drinkText);
 
             float topOfFill = title.height * (1 - fill);
             if (fill > 0)
             {
                 GUI.BeginGroup(new Rect(title.x, title.y + topOfFill, title.width, title.height - topOfFill));
-                drinkText.normal.textColor = new Color(1, .64f, .17f, alpha);
+                drinkText.normal.textColor = festivalTheme ? new Color(1, .55f, .75f, alpha) : new Color(1, .64f, .17f, alpha);
                 GUI.Label(new Rect(0, -topOfFill, title.width, title.height), message, drinkText);
                 GUI.EndGroup();
             }
@@ -801,9 +884,9 @@ namespace DigiPhant
                 setupSkin.label.wordWrap = true;
                 setupSkin.button.fontSize = 16;
                 setupSkin.button.fixedHeight = 42;
-                setupButton = MakeButtonTexture(new Color(.95f, .91f, .81f));
-                setupHover = MakeButtonTexture(new Color(1f, .96f, .85f));
-                setupPressed = MakeButtonTexture(new Color(.45f, .91f, .78f));
+                setupButton = MakeButtonTexture(festivalTheme ? new Color(.94f, .82f, 1) : new Color(.95f, .91f, .81f));
+                setupHover = MakeButtonTexture(festivalTheme ? new Color(1, .91f, 1) : new Color(1f, .96f, .85f));
+                setupPressed = MakeButtonTexture(festivalTheme ? new Color(1, .66f, .82f) : new Color(.45f, .91f, .78f));
                 setupSkin.button.border = new RectOffset(10, 10, 10, 10);
                 setupSkin.button.normal.background = setupButton;
                 setupSkin.button.hover.background = setupHover;
@@ -822,14 +905,14 @@ namespace DigiPhant
                 { fontSize = 21, alignment = TextAnchor.MiddleLeft, padding = new RectOffset(15, 8, 4, 4) };
                 phaseHeading.normal.textColor = new Color(.06f, .13f, .17f);
                 wordmark = new GUIStyle(sectionHeading) { fontSize = 31 };
-                wordmark.normal.textColor = new Color(1, .75f, .33f);
+                wordmark.normal.textColor = festivalTheme ? new Color(1, .84f, .56f) : new Color(1, .75f, .33f);
             }
 
             var preview = GetComponent<DigiPhantCameraPreview>();
             var recording = GetComponent<DigiPhantRecording>();
             bool usesCamera = inputMode == InputMode.Camera;
             bool connected = preview && preview.HasLiveFrame;
-            bool assigning = SelectingRoles && !IsCalibrated && rolesAssigned < 3;
+            bool assigning = SelectingRoles && !IsCalibrated && !CalibrationPending && rolesAssigned < 3;
             int calibrationStep = SelectingRoles ? 4 : 3;
             int lastStep = usesCamera ? (roles.NeedsCalibration ? calibrationStep + 1 : calibrationStep) : 2;
             int step = !modeConfirmed ? 1 : usesCamera && (!connected || cameraSettings) ? 2
@@ -847,17 +930,15 @@ namespace DigiPhant
             var previousSkin = GUI.skin;
             GUI.skin = setupSkin;
             Color previousColor = GUI.color;
-            GUI.color = new Color(.08f, .12f, .15f);
+            GUI.color = festivalTheme ? new Color(.14f, .075f, .21f) : new Color(.08f, .12f, .15f);
             GUI.DrawTexture(new Rect(0, 0, width + 20, Screen.height), Texture2D.whiteTexture);
-            GUI.color = new Color(.45f, .91f, .78f);
+            GUI.color = festivalTheme ? new Color(.98f, .49f, .77f) : new Color(.45f, .91f, .78f);
             GUI.DrawTexture(new Rect(width + 16, 0, 4, Screen.height), Texture2D.whiteTexture);
             GUI.color = previousColor;
 
             GUILayout.BeginArea(new Rect(10, 10, width, Screen.height - 20));
             GUILayout.Label("SOJUPHANT", wordmark);
             GUILayout.Space(7);
-            if (usesCamera && step > 1 && (!recording || !recording.IsRecording))
-                showPoseDebug = GUILayout.Toggle(showPoseDebug, "Live pose debug");
             scroll = GUILayout.BeginScrollView(scroll);
             if (step == 1)
             {
@@ -892,6 +973,8 @@ namespace DigiPhant
                 GUILayout.Label("In the mirrored preview, stand left to right: Drinker, Trunk, Navigator.");
                 GUILayout.Label($"Full frame {detectedPeople} · Zone recovery +{recoveredPeople} · Usable {usablePeople}");
                 GUILayout.Label("Each zone controls its role. One person per zone.");
+                if (Status.StartsWith("Calibration needs more samples.", StringComparison.Ordinal)) GUILayout.Label(Status);
+                if (GUILayout.Button("Start neutral calibration")) BeginCalibrationCountdown(now, GroupCountdownSeconds);
                 if (GUILayout.Button("Camera framing")) cameraSettings = true;
             }
             else if (step == calibrationStep && roles.NeedsCalibration && usesCamera)
@@ -904,7 +987,10 @@ namespace DigiPhant
                 string issue = SelectingRoles ? GroupCalibrationIssue(now) : roles.CalibrationIssue(now);
                 if (CalibrationPending)
                 {
-                    GUILayout.Label($"Hold still  ·  {Mathf.Max(0, Mathf.CeilToInt(calibrationDeadline - now))}", sectionHeading);
+                    GUILayout.Label($"Collecting neutral  ·  {Mathf.Max(0, Mathf.CeilToInt(calibrationDeadline - now))}", sectionHeading);
+                    if (SelectingRoles)
+                        GUILayout.Label($"Navigator {calibrationSamples[0].Frames} frames · Trunk {calibrationSamples[1].Frames} frames");
+                    else GUILayout.Label($"{calibrationSamples[0].Frames} pose frames collected");
                     if (GUILayout.Button(SelectingRoles ? "Pause auto-calibration" : "Cancel countdown"))
                     {
                         if (SelectingRoles) groupCalibrationPaused = true;
@@ -913,21 +999,20 @@ namespace DigiPhant
                 }
                 else
                 {
-                    GUILayout.Label(issue ?? (SelectingRoles ? "Countdown starts automatically when everyone is ready." : "Ready to calibrate."));
+                    if (Status.StartsWith("Calibration needs more samples.", StringComparison.Ordinal)) GUILayout.Label(Status);
+                    GUILayout.Label(issue ?? (SelectingRoles ? "Countdown can start when both movement roles are seen." : "Ready to calibrate."));
                     if (SelectingRoles)
                     {
                         if (groupCalibrationPaused && GUILayout.Button("Resume auto-calibration"))
                         {
                             groupCalibrationPaused = false;
-                            groupReadySince = -1;
+                            ResetGroupReadiness();
                         }
+                        if (GUILayout.Button("Start neutral calibration")) BeginCalibrationCountdown(now, GroupCountdownSeconds);
                     }
                     else
                     {
-                        bool enabled = GUI.enabled;
-                        GUI.enabled = enabled && issue == null;
                         if (GUILayout.Button("Set neutral pose · 5 seconds")) BeginCalibrationCountdown(now, 5);
-                        GUI.enabled = enabled;
                     }
                 }
                 if (GUILayout.Button("Reassign people")) ReassignPeople();
@@ -963,13 +1048,6 @@ namespace DigiPhant
                     if (!recalibrateOnRoleChange) GUILayout.Label("Set neutral again after changing players.");
                 }
             }
-            if (usesCamera && step > 1 && showPoseDebug && (!recording || !recording.IsRecording))
-            {
-                GUILayout.Space(10);
-                GUILayout.Label("Live pose signals", sectionHeading);
-                GUILayout.Label($"Confidence cutoff: {minimumConfidence:0.00}  ·  Normalized pose features");
-                roles.DrawPoseDebug(now);
-            }
             if (usesCamera && step > 1 && preview && !largePreview)
                 preview.DrawImage(width - 28, SelectingRoles, roleLaneMask, rolePresenceMask | roleLaneMask);
             if (step != 1 && GUILayout.Button("Change control mode"))
@@ -983,6 +1061,8 @@ namespace DigiPhant
             if (largePreview)
             {
                 var area = new Rect(width + 20, 0, Screen.width - width - 20, Screen.height);
+                if (VisionDebugEnabled)
+                    area.yMin = Mathf.Min(Screen.height, VisionCardsBottom + 8);
                 int ready = roleLaneMask;
                 if (!SelectingRoles && !assigning)
                 {
@@ -998,9 +1078,193 @@ namespace DigiPhant
                 for (int index = 0; index < 2; index++)
                     if (roles.CalibrationIssue(now, (SojuphantRole)index) != null) poseIssues |= 1 << index;
                 if (!SelectingRoles) ready = present & ~poseIssues;
-                preview.DrawSetupPreview(area, SelectingRoles, ready, seconds, present, poseIssues, guideRole);
+                if (area.height > 25) preview.DrawSetupPreview(area, SelectingRoles, ready, seconds, present, poseIssues, guideRole);
             }
             GUI.skin = previousSkin;
+        }
+
+        void DrawVisionDebug()
+        {
+            if (!visionDebugSkin)
+            {
+                visionDebugSkin = Instantiate(GUI.skin);
+                visionDebugSkin.font = visionDebugSkin.label.font = SojuphantTypography.Body;
+                visionDebugSkin.button.font = SojuphantTypography.Display;
+                visionDebugSkin.label.fontSize = 18;
+                visionDebugSkin.label.wordWrap = true;
+                visionDebugSkin.label.normal.textColor = new Color(.96f, .93f, 1);
+                visionDebugSkin.button.fontSize = 18;
+                visionDebugSkin.button.fixedHeight = 36;
+                visionMetricNumber = new GUIStyle(visionDebugSkin.label)
+                { font = SojuphantTypography.Display, alignment = TextAnchor.MiddleCenter, wordWrap = false, clipping = TextClipping.Overflow };
+                visionMetricCaption = new GUIStyle(visionMetricNumber) { fontSize = 17, wordWrap = true };
+                visionMetricDetail = new GUIStyle(visionDebugSkin.label)
+                { fontSize = 13, alignment = TextAnchor.MiddleCenter, wordWrap = true };
+            }
+
+            var previousSkin = GUI.skin;
+            int previousDepth = GUI.depth;
+            GUI.skin = visionDebugSkin;
+            GUI.depth = -100;
+            var shortcut = Event.current;
+            if (shortcut.type == EventType.KeyDown && shortcut.keyCode == KeyCode.F8)
+            {
+                ToggleVisionDebug();
+                shortcut.Use();
+            }
+            const float margin = 14;
+            var toggle = new Rect(Screen.width - 229, margin, 215, 46);
+            if (GUI.Button(toggle, VisionDebugEnabled ? "DEBUG ON · Turn off" : "DEBUG OFF · Turn on"))
+                ToggleVisionDebug();
+            if (VisionDebugEnabled)
+            {
+                float now = Time.realtimeSinceStartup;
+                bool cameraRole = inputMode == InputMode.Camera && roles && roles.Active;
+                if (cameraRole && GUI.Button(new Rect(toggle.x - 112, margin, 104, 46), "Details"))
+                    showVisionDetails = !showVisionDetails;
+                if (cameraRole) DrawVisionGateStrip(now);
+                float stripHeight = cameraRole ? VisionCardsBottom : 0;
+                if (!cameraRole) DrawVisionWaiting(toggle.yMax + 9);
+                float remaining = Screen.width - GameplayViewportLeft - margin * 2;
+                float width = Mathf.Min(625, Mathf.Max(remaining, Screen.width * .62f));
+                float height = Mathf.Min(495, Screen.height - stripHeight - 2 * margin);
+                if (cameraRole && showVisionDetails && height >= 65)
+                {
+                    var panel = new Rect(Screen.width - width - margin, Screen.height - height - margin, width, height);
+                    var background = festivalTheme ? new Color(.14f, .075f, .23f, .98f) : new Color(.065f, .12f, .18f, .98f);
+                    GUI.DrawTexture(panel, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, background, 0, 12);
+                    GUILayout.BeginArea(new Rect(panel.x + 15, panel.y + 12, panel.width - 30, panel.height - 24));
+                    visionDebugScroll = GUILayout.BeginScrollView(visionDebugScroll);
+                    string age = Finite(LastCameraPacket) ? $"{Mathf.Max(0, now - LastCameraPacket) * 1000:F0} ms" : "no frames";
+                    string neutralStatus = IsCalibrated ? "Neutral saved" : CalibrationPending ? "Calibrating"
+                        : roles.NeedsCalibration ? "Neutral required" : "Neutral not required";
+                    GUILayout.Label($"VISION DEBUG  ·  {roles.Mode}  ·  {neutralStatus}");
+                    GUILayout.Label($"Pose packet {age}   ·   Detected {detectedPeople}   ·   Cutoff {minimumConfidence:F2}");
+                    if (SelectingRoles)
+                        GUILayout.Label($"Role zones {rolesAssigned}/3 ready   ·   Contested zones {Convert.ToString(roleConflictMask, 2).PadLeft(3, '0')}");
+                    GUILayout.Label(upperBodyOnly ? "Upper-body tracking   ·   Wrist Y counts down from the top"
+                        : "Full-body tracking   ·   Missing hips can prevent role assignment");
+                    GUILayout.Space(8);
+                    roles.DrawPoseDebug(now);
+                    roles.DrawNavigatorTuning(now);
+                    if (!upperBodyOnly && GUILayout.Button("Use upper-body tracking")) SetUpperBodyOnly(true);
+                    GUILayout.EndScrollView();
+                    GUILayout.EndArea();
+                }
+            }
+            GUI.depth = previousDepth;
+            GUI.skin = previousSkin;
+        }
+
+        internal void ToggleVisionDebug()
+        {
+            VisionDebugEnabled = !VisionDebugEnabled;
+            Array.Clear(visionFailureUntil, 0, visionFailureUntil.Length);
+        }
+
+        void DrawVisionWaiting(float top)
+        {
+            float width = Mathf.Min(430, Screen.width - 28);
+            var card = new Rect(Screen.width - width - 14, top, width, 108);
+            GUI.DrawTexture(card, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0,
+                new Color(.07f, .08f, .13f, .97f), 0, 12);
+            visionMetricNumber.fontSize = 42;
+            visionMetricNumber.normal.textColor = new Color(1, .77f, .37f);
+            GUI.Label(new Rect(card.x, card.y + 5, card.width, 54), "CAMERA MODE", visionMetricNumber);
+            visionMetricCaption.normal.textColor = Color.white;
+            GUI.Label(new Rect(card.x + 7, card.y + 63, card.width - 14, 37),
+                "Choose Solo Camera, Hybrid or Three Player.", visionMetricCaption);
+        }
+
+        internal VisionGateMetric CurrentVisionGate(SojuphantRole role, float now)
+        {
+            int slot = SelectingRoles ? (int)role + 1 : 1;
+            if (GroupZoneContested(slot))
+                return new VisionGateMetric("Contested role zone", "2+", "MAX 1 PERSON", false);
+            if (!HasCurrentPoseSample(slot - 1, now))
+            {
+                bool detected = SelectingRoles ? (rolePresenceMask & (1 << (slot - 1))) != 0 : detectedPeople > 0;
+                float candidate = now - LastCameraPacket <= trackingTimeout && poseCandidateConfidence != null
+                    ? poseCandidateConfidence[SelectingRoles ? slot : 0] : -1;
+                if (candidate >= 0 && candidate < poseCandidateCutoff)
+                    return new VisionGateMetric("Bridge body confidence", candidate.ToString("F2"),
+                        $"MIN {poseCandidateCutoff:F2}", false, upperBodyOnly ? "Both shoulders" : "Shoulders and hips");
+                return new VisionGateMetric(detected ? "Pose seen but not assigned" : "No current role pose",
+                    "0", "NEED 1 FRESH POSE", false,
+                    candidate >= 0 ? $"Body confidence {candidate:F2} / MIN {poseCandidateCutoff:F2}" : "");
+            }
+            if (SelectingRoles && !IsTracked(slot, now))
+                return new VisionGateMetric("Assigned pose confidence", PeakPoseConfidence(slot, now).ToString("F2"),
+                    $"MIN {minimumConfidence:F2}", false);
+            return roles.RoleVisionGate(role, now);
+        }
+
+        void CaptureVisionFailures(float now)
+        {
+            int first = SelectingRoles ? 0 : (int)roles.SelectedRole;
+            int last = SelectingRoles ? 2 : first;
+            for (int i = first; i <= last; i++)
+            {
+                var metric = CurrentVisionGate((SojuphantRole)i, now);
+                if (metric.Pass) continue;
+                lastVisionFailure[i] = metric;
+                visionFailureUntil[i] = now + 2.5f;
+            }
+        }
+
+        static float VisionCardScale => Mathf.Clamp((Screen.height - VisionTop - VisionHeader - 94) / VisionCardHeight, .38f, 1);
+        static float VisionCardsBottom => VisionTop + VisionHeader + 6 + VisionCardHeight * VisionCardScale;
+
+        void DrawVisionGateStrip(float now)
+        {
+            const float gap = 8, margin = 13;
+            float scale = VisionCardScale;
+            int count = SelectingRoles ? 3 : 1;
+            float left = Mathf.Max(margin, GameplayViewportLeft);
+            float width = Mathf.Min(Screen.width - left - margin, count == 3 ? 960 : 545);
+            float x = Screen.width - width - margin;
+            string phase = IsCalibrated || !roles.NeedsCalibration ? "LIVE POSE CHECK" : CalibrationPending
+                ? $"CALIBRATING · {Mathf.Max(0, Mathf.CeilToInt(calibrationDeadline - now))} s" : "CALIBRATION READINESS";
+            if (SelectingRoles) phase += $"  ·  ASSIGNED {rolesAssigned}/3";
+            var header = new Rect(x, VisionTop, width, VisionHeader);
+            GUI.DrawTexture(header, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, new Color(.08f, .08f, .14f, .96f), 0, 9);
+            visionMetricCaption.fontSize = 17;
+            visionMetricCaption.normal.textColor = Color.white;
+            GUI.Label(header, phase, visionMetricCaption);
+            float cardWidth = (width - (count - 1) * gap) / count;
+            for (int i = 0; i < count; i++)
+            {
+                var role = SelectingRoles ? (SojuphantRole)(2 - i) : roles.SelectedRole;
+                int index = (int)role;
+                var motion = roles.RoleVisionMotion(role, now);
+                var metric = CurrentVisionGate(role, now);
+                bool recovered = metric.Pass && now < visionFailureUntil[index];
+                var displayed = recovered ? lastVisionFailure[index] : metric;
+                var accent = recovered ? new Color(1, .77f, .37f)
+                    : metric.Pass ? new Color(.57f, 1, .75f) : new Color(1, .39f, .43f);
+                var card = new Rect(x + i * (cardWidth + gap), header.yMax + 6, cardWidth, VisionCardHeight * scale);
+                GUI.DrawTexture(card, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0,
+                    new Color(.07f, .08f, .13f, .97f), 0, 12);
+                Rect Row(float y, float height) => new Rect(card.x + 6, card.y + y * scale, cardWidth - 12, height * scale);
+                visionMetricCaption.fontSize = Mathf.Max(10, Mathf.RoundToInt(17 * scale));
+                visionMetricDetail.fontSize = Mathf.Max(9, Mathf.RoundToInt(13 * scale));
+                visionMetricCaption.normal.textColor = Color.white;
+                GUI.Label(Row(4, 23), role.ToString().ToUpperInvariant(), visionMetricCaption);
+                GUI.Label(Row(25, 21), motion.Label, visionMetricCaption);
+                string value = motion.Value?.ToString(motion.Signed ? "+0.000;-0.000;0.000" : "F2") ?? "—";
+                visionMetricNumber.fontSize = Mathf.Clamp(Mathf.FloorToInt((cardWidth - 14) / Mathf.Max(2, value.Length * .57f)),
+                    18, Mathf.RoundToInt((count == 1 ? 68 : 55) * scale));
+                visionMetricNumber.normal.textColor = new Color(.87f, .96f, 1);
+                GUI.Label(Row(47, 63), value, visionMetricNumber);
+                visionMetricDetail.normal.textColor = new Color(.90f, .91f, .98f);
+                GUI.Label(Row(108, 30), motion.Reference, visionMetricDetail);
+                GUI.Label(Row(136, 20), motion.Output, visionMetricDetail);
+                GUI.Label(Row(155, 27), motion.Status, visionMetricDetail);
+                visionMetricCaption.normal.textColor = accent;
+                string gate = (recovered ? "LAST DROP · " : "") + $"{displayed.Label} {displayed.Value} / {displayed.Limit}";
+                GUI.Label(Row(183, 35), gate, visionMetricCaption);
+                GUI.Label(Row(216, 22), recovered ? $"Live OK: {metric.Value}" : metric.Detail, visionMetricDetail);
+            }
         }
 
         void DrawPhaseHeading(string title)

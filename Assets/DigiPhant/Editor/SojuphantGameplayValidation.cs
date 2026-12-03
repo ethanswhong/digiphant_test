@@ -11,10 +11,12 @@ namespace DigiPhant.Editor
     public static class SojuphantGameplayValidation
     {
         [MenuItem("DigiPhant/Validate Sojuphant Gameplay")]
-        public static void Run()
+        public static void Run() => Run(DigiPhantSetup.ScenePath);
+
+        internal static void Run(string scenePath)
         {
             var original = EditorSceneManager.GetSceneManagerSetup();
-            var scene = EditorSceneManager.OpenScene(DigiPhantSetup.ScenePath);
+            var scene = EditorSceneManager.OpenScene(scenePath);
             try
             {
                 void Check(bool pass, string message) { if (!pass) throw new InvalidOperationException(message); }
@@ -126,7 +128,7 @@ namespace DigiPhant.Editor
             }
             finally
             {
-                EditorSceneManager.OpenScene(DigiPhantSetup.ScenePath);
+                EditorSceneManager.OpenScene(scenePath);
                 EditorSceneManager.RestoreSceneManagerSetup(original);
             }
         }

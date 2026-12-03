@@ -29,7 +29,9 @@ namespace DigiPhant
             foreach (var root in gameObject.scene.GetRootGameObjects())
             {
                 bool course = root.name.StartsWith("Savannah Course [layout ", System.StringComparison.Ordinal);
-                Transform sceneryRoot = course ? root.transform : root.transform.Find("Bottle houses");
+                Transform sceneryRoot = course ? root.transform
+                    : root.name == "Sojuphant Festival Art" ? root.transform.Find("Festival occlusion")
+                    : root.transform.Find("Bottle houses");
                 if (!sceneryRoot) continue;
                 foreach (var renderer in sceneryRoot.GetComponentsInChildren<MeshRenderer>())
                 {

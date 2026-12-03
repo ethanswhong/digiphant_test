@@ -6,8 +6,41 @@ namespace DigiPhant
     public enum SojuphantMode { Manual, SoloCamera, Hybrid, ThreePlayer, Legacy }
     public enum SojuphantRole { Navigator, Trunk, Drinker }
 
+    internal readonly struct VisionGateMetric
+    {
+        public readonly string Label, Value, Limit, Detail;
+        public readonly bool Pass;
+
+        public VisionGateMetric(string label, string value, string limit, bool pass, string detail = "")
+        {
+            Label = label;
+            Value = value;
+            Limit = limit;
+            Pass = pass;
+            Detail = detail;
+        }
+    }
+
+    internal readonly struct VisionMotionMetric
+    {
+        public readonly string Label, Reference, Output, Status;
+        public readonly float? Value;
+        public readonly bool Signed;
+
+        public VisionMotionMetric(string label, float? value, string reference, string output, string status, bool signed = false)
+        {
+            Label = label;
+            Value = value;
+            Reference = reference;
+            Output = output;
+            Status = status;
+            Signed = signed;
+        }
+    }
+
     public sealed class SojuphantRoles : MonoBehaviour
     {
+        enum CalibrationBlock { None, Head, Wrist, Nose, TrunkHeight, LegacyWrist, LegacyLean, LegacyTrunk }
         static readonly string[] ModeNames = { "Manual", "Solo Camera", "Hybrid", "Three Player", "Legacy" };
         static readonly string[] RoleNames = { "Navigator", "Trunk", "Drinker" };
         const float MouthNear = .40f, MouthFar = .62f, HoldSeconds = .18f, Cooldown = 1.5f;
@@ -26,16 +59,19 @@ namespace DigiPhant
         static readonly float[] TrunkSignalWeights = { .60f, .24f, .32f, .32f, .32f };
         float trunkDisplacement, trunkConfidence;
         int trunkSignalMask;
-        float neutralHand, calibratedUpRange, calibratedDownRange;
+        float? neutralHand, neutralShoulderWrist;
+        float calibratedUpRange, calibratedDownRange;
         float[] neutralWristImageY;
-        float handHeight, handDelta, handConfidence;
+        float handHeight, handDelta, handConfidence, activeWristNeutral;
+        string wristSource;
         float navigatorLastSeen = float.NegativeInfinity, filteredSteering;
         bool navigatorMustRelease;
-        const float GroupMotionGap = .20f;
+        const float MotionGap = .40f;
+        const float MotionHold = .10f;
         float lastWristValid = float.NegativeInfinity, lastRollValid = float.NegativeInfinity;
         float lastWristCommand, lastRollCommand;
 
-        internal static float GroupGapWeight(float age) => 1 - Mathf.Clamp01(age / GroupMotionGap);
+        internal static float MotionGapWeight(float age) => 1 - Mathf.InverseLerp(MotionHold, MotionGap, age);
         public int ActiveNavigatorHand => navigatorSide;
         public int ActiveTrunkHand => trunkSide;
         public float HeadRoll { get; private set; }
@@ -93,40 +129,287 @@ namespace DigiPhant
             if (NeedsCalibration) controller.InvalidateCalibration();
         }
 
-        int CameraSlot(SojuphantRole role) => Mode == SojuphantMode.ThreePlayer ? (int)role + 1
+        internal int CameraSlot(SojuphantRole role) => Mode == SojuphantMode.ThreePlayer ? (int)role + 1
             : (Mode == SojuphantMode.SoloCamera || Mode == SojuphantMode.Hybrid) && SelectedRole == role ? 1 : 0;
         bool IsManual(SojuphantRole role) => Mode == SojuphantMode.Manual
             || Mode == SojuphantMode.Hybrid && SelectedRole != role;
 
         internal string CalibrationIssue(float now, SojuphantRole? only = null)
         {
-            int navigator = only.HasValue && only != SojuphantRole.Navigator ? 0 : CameraSlot(SojuphantRole.Navigator);
-            int trunk = only.HasValue && only != SojuphantRole.Trunk ? 0 : CameraSlot(SojuphantRole.Trunk);
-            if (controller.HandProtocol)
+            int first = only.HasValue ? (int)only.Value : 0;
+            int last = only.HasValue ? first : (int)SojuphantRole.Trunk;
+            for (int i = first; i <= last; i++)
             {
-                if (navigator != 0 && !controller.TryHeadRoll(navigator, now, out _, out _, out _))
-                    return $"P{navigator} Navigator: face the camera with both eyes visible.";
-                if (navigator != 0 && !controller.gestures.experimentalFingerTravel
-                    && PreferredWrist(navigator, now, out _) == 0)
-                    return $"P{navigator} Navigator: show your chosen wrist and both shoulders.";
-                if (trunk != 0)
+                var role = (SojuphantRole)i;
+                int slot = CameraSlot(role);
+                string issue = GetCalibrationBlock(role, slot, now) switch
                 {
-                    var pose = controller.GesturePose(trunk, now);
-                    int side = NoseSide(pose);
-                    if (side == 0) return $"P{trunk} Trunk: hold your nose while looking straight ahead.";
-                    if (!TryTrunkSignal(pose, side, false, out _, out _, out _))
-                        return $"P{trunk} Trunk: show both shoulders and your face or nose-holding wrist.";
-                }
-                return null;
+                    CalibrationBlock.Head => "Face the camera with both eyes visible.",
+                    CalibrationBlock.Wrist => "Show your chosen wrist and both shoulders.",
+                    CalibrationBlock.Nose => "Hold your nose while looking straight ahead.",
+                    CalibrationBlock.TrunkHeight => "Show both shoulders and your face or nose-holding wrist.",
+                    CalibrationBlock.LegacyWrist => "Show your left wrist and both shoulders (hips too in Full body).",
+                    CalibrationBlock.LegacyLean => "Show both shoulders and, in Full body, both hips.",
+                    CalibrationBlock.LegacyTrunk => "Show your right wrist and both shoulders (hips too in Full body).",
+                    _ => null
+                };
+                if (issue != null) return $"P{slot} {role}: {issue}";
             }
-            if (navigator != 0 && !controller.IsMovementVisible(navigator, Movement.LeftHandHeight, now))
-                return $"P{navigator} Navigator: show your left wrist and both shoulders (hips too in Full body).";
-            if (navigator != 0 && !controller.IsMovementVisible(navigator, Movement.Lean, now))
-                return $"P{navigator} Navigator: show both shoulders and, in Full body, both hips.";
-            if (trunk != 0 && !controller.IsMovementVisible(trunk, Movement.RightHandHeight, now))
-                return $"P{trunk} Trunk: show your right wrist and both shoulders (hips too in Full body).";
             return null;
         }
+
+        CalibrationBlock GetCalibrationBlock(SojuphantRole role, int slot, float now)
+        {
+            if (slot == 0 || role == SojuphantRole.Drinker) return CalibrationBlock.None;
+            if (controller.HandProtocol)
+                return GestureCalibrationBlock(role, controller.GesturePose(slot, now), controller.GroupZoneContested(slot));
+            if (role == SojuphantRole.Navigator)
+            {
+                if (!controller.IsMovementVisible(slot, Movement.LeftHandHeight, now)) return CalibrationBlock.LegacyWrist;
+                return controller.IsMovementVisible(slot, Movement.Lean, now) ? CalibrationBlock.None : CalibrationBlock.LegacyLean;
+            }
+            return controller.IsMovementVisible(slot, Movement.RightHandHeight, now) ? CalibrationBlock.None : CalibrationBlock.LegacyTrunk;
+        }
+
+        CalibrationBlock GestureCalibrationBlock(SojuphantRole role, PerformerFrame pose, bool contested)
+        {
+            if (role == SojuphantRole.Navigator)
+            {
+                if (pose?.headRoll == null || pose.headRoll[1] < controller.minimumConfidence) return CalibrationBlock.Head;
+                return !controller.gestures.experimentalFingerTravel && (contested || PreferredWrist(pose) == 0)
+                    ? CalibrationBlock.Wrist : CalibrationBlock.None;
+            }
+            int side = NoseSide(pose);
+            if (side == 0) return CalibrationBlock.Nose;
+            return TryTrunkSignal(pose, side, false, out _, out _, out _) ? CalibrationBlock.None : CalibrationBlock.TrunkHeight;
+        }
+
+        internal string AveragedCalibrationIssue(PerformerFrame[] samples, bool hands)
+        {
+            for (int i = 0; i <= (int)SojuphantRole.Trunk; i++)
+            {
+                var role = (SojuphantRole)i;
+                int slot = CameraSlot(role);
+                if (slot == 0) continue;
+                var pose = samples[slot - 1];
+                if (hands)
+                {
+                    var block = GestureCalibrationBlock(role, pose, false);
+                    if (block != CalibrationBlock.None)
+                    {
+                        string feature = block == CalibrationBlock.Head ? "face orientation" : block == CalibrationBlock.Wrist ? "wrist"
+                            : block == CalibrationBlock.Nose ? "nose hold" : "face or wrist height";
+                        return $"{role}: too few valid {feature} samples.";
+                    }
+                }
+                else if (role == SojuphantRole.Navigator ? pose.confidence[0] <= 0 || pose.confidence[4] <= 0
+                    : pose.confidence[1] <= 0)
+                    return $"{role}: too few valid pose samples.";
+            }
+            return null;
+        }
+
+        internal VisionGateMetric RoleVisionGate(SojuphantRole role, float now)
+        {
+            int slot = CameraSlot(role);
+            var block = GetCalibrationBlock(role, slot, now);
+            float cutoff = controller.minimumConfidence;
+            VisionGateMetric Confidence(string label, float quality, bool pass, string detail = "") =>
+                new VisionGateMetric(label, quality.ToString("F2"), $"MIN {cutoff:F2}", pass, detail);
+
+            if (!controller.HandProtocol || role == SojuphantRole.Drinker)
+            {
+                Movement movement = block == CalibrationBlock.LegacyLean ? Movement.Lean
+                    : role == SojuphantRole.Trunk ? Movement.RightHandHeight : Movement.LeftHandHeight;
+                if (role == SojuphantRole.Drinker)
+                    return Confidence("Assigned pose confidence", controller.PeakPoseConfidence(slot, now),
+                        controller.IsTracked(slot, now), "Drinker has no neutral gesture requirement");
+                controller.TryReadPoseDebug(slot, movement, now, out _, out float quality, out _);
+                return Confidence(block == CalibrationBlock.LegacyLean ? "Body lean confidence" : "Wrist confidence",
+                    quality, block == CalibrationBlock.None);
+            }
+
+            var pose = controller.GesturePose(slot, now);
+            if (role == SojuphantRole.Navigator)
+            {
+                bool rollPass = controller.TryHeadRoll(slot, now, out _, out float roll, out _);
+                bool liveWrist = controller.IsCalibrated && navigatorSide != 0 && !controller.gestures.experimentalFingerTravel;
+                var wrist = WristVisionGate(pose, now, liveWrist);
+                return block == CalibrationBlock.Wrist || liveWrist && rollPass && !wrist.Pass
+                    ? new VisionGateMetric(wrist.Label, wrist.Value, wrist.Limit, false, $"Head roll confidence {roll:F2}")
+                    : Confidence("Head roll confidence", roll, rollPass,
+                        controller.gestures.experimentalFingerTravel ? "Experimental finger travel"
+                            : $"{wrist.Label} {wrist.Value}  /  {wrist.Limit}");
+            }
+
+            int noseSide = NoseSide(pose);
+            float bestNoseConfidence = 0, closestValidDistance = float.PositiveInfinity;
+            if (pose?.noseHolds != null)
+                foreach (var hold in pose.noseHolds)
+                {
+                    if (hold.distance >= 0) bestNoseConfidence = Mathf.Max(bestNoseConfidence, hold.confidence);
+                    if (ValidNoseHold(hold)) closestValidDistance = Mathf.Min(closestValidDistance, hold.distance);
+                }
+            if (block == CalibrationBlock.TrunkHeight)
+            {
+                float best = 0;
+                if (pose.trunkHeights != null)
+                    for (int i = 0; i < trunkNeutral.Length; i++)
+                        if (i < 3 || i == noseSide + 2) best = Mathf.Max(best, pose.trunkHeights[i * 3 + 1]);
+                return Confidence("Face or wrist height confidence", best, false,
+                    $"Nose distance {closestValidDistance:F2} · MAX {controller.gestures.trunkNoseRadius:F2}");
+            }
+            return float.IsPositiveInfinity(closestValidDistance)
+                ? Confidence("Nose-hold confidence", bestNoseConfidence, false, "No sufficiently confident nose distance")
+                : new VisionGateMetric("Hand-to-nose distance", closestValidDistance.ToString("F2"),
+                    $"MAX {controller.gestures.trunkNoseRadius:F2}", block == CalibrationBlock.None,
+                    $"Shoulder widths · Nose confidence {bestNoseConfidence:F2} / MIN {cutoff:F2}");
+        }
+
+        VisionGateMetric WristVisionGate(PerformerFrame pose, float now, bool activeOnly)
+        {
+            float usable = 0;
+            float? outsideY = null;
+            if (pose != null)
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    if (activeOnly && i != navigatorSide - 1) continue;
+                    float? y = pose.wristImageY?[i];
+                    if (!activeOnly || neutralHand.HasValue) Read(y, pose.confidence[i]);
+                    int index = (i + 3) * 3;
+                    if (pose.trunkHeights != null && (!activeOnly || neutralShoulderWrist.HasValue))
+                        Read(pose.trunkHeights[index + 2], pose.trunkHeights[index + 1]);
+                }
+            }
+            bool ready = activeOnly
+                ? neutralHand.HasValue && ReadPoseWrist(pose, navigatorSide, out _, out _)
+                    || neutralShoulderWrist.HasValue && ReadShoulderWrist(pose, navigatorSide, out _, out _)
+                : PreferredWrist(CameraSlot(SojuphantRole.Navigator), now) != 0;
+            string wrist = activeOnly ? navigatorSide == 1 ? "Left wrist" : "Right wrist" : "Wrist";
+            return !ready && outsideY.HasValue
+                ? new VisionGateMetric($"{wrist} screen Y", outsideY.Value == -1 ? "MISSING" : outsideY.Value.ToString("P0"), "0–100%", false)
+                : new VisionGateMetric($"{wrist} confidence", usable.ToString("F2"), $"MIN {controller.minimumConfidence:F2}", ready);
+
+            void Read(float? y, float quality)
+            {
+                if (!y.HasValue || y.Value >= 0 && y.Value <= 1) usable = Mathf.Max(usable, quality);
+                else if (quality > 0 && quality >= controller.minimumConfidence) outsideY = y;
+            }
+        }
+
+        internal VisionMotionMetric RoleVisionMotion(SojuphantRole role, float now)
+        {
+            int slot = CameraSlot(role);
+            var pose = controller.GesturePose(slot, now);
+            return role switch
+            {
+                SojuphantRole.Navigator => NavigatorVisionMotion(slot, pose, now),
+                SojuphantRole.Trunk => TrunkVisionMotion(slot, pose, now),
+                _ => DrinkerVisionMotion(slot, pose, now)
+            };
+        }
+
+        VisionMotionMetric NavigatorVisionMotion(int slot, PerformerFrame pose, float now)
+        {
+            var settings = controller.gestures;
+            string output = $"Travel {Forward:+0.00;-0.00;0.00} · Turn {Steering:+0.00;-0.00;0.00} · {locomotion.CurrentSpeed:F2} u/s";
+            string status = !locomotion.enableLocomotion ? "Locomotion disabled"
+                : locomotion.MovementBlockReason ?? GestureState ?? "Waiting for Navigator input";
+            if (!controller.HandProtocol)
+            {
+                bool hasPose = controller.TryReadPoseDebug(slot, Movement.LeftHandHeight, now,
+                    out float height, out _, out float? neutral);
+                return new VisionMotionMetric(neutral.HasValue ? "Left wrist Δ" : "Left wrist height",
+                    hasPose ? height - (neutral ?? 0) : null, neutral.HasValue ? $"Neutral {neutral.Value:F2} · Dead zone ±0.12"
+                        : "Neutral not saved", output, status, true);
+            }
+            if (settings.experimentalFingerTravel)
+                return new VisionMotionMetric("Finger travel command", pose == null ? null : Forward,
+                    $"Index {IndexExtension:F2} · Thumb {ThumbExtension:F2}", output, status, true);
+
+            if (controller.IsCalibrated && navigatorSide != 0)
+            {
+                bool valid = TryReadWristControl(pose, out float height, out _, out float neutral, out string source);
+                float delta = height - neutral;
+                string reference = valid ? $"Neutral {neutral:F2} · Gain {delta * settings.travelSensitivity:+0.00;-0.00;0.00} · Dead zone ±{settings.travelDeadZone:F2}"
+                    : "Waiting for the selected wrist";
+                if (valid && source == "Shoulder-relative wrist") reference += " · Shoulder";
+                return new VisionMotionMetric($"{WristName(navigatorSide)} wrist Δ", valid ? delta : null, reference, output, status, true);
+            }
+
+            int side = PreferredWrist(slot, now);
+            bool visible = ReadPoseWrist(pose, side, out float previewHeight, out _)
+                || ReadShoulderWrist(pose, side, out previewHeight, out _);
+            return new VisionMotionMetric(visible ? $"{WristName(side)} wrist height" : "Wrist height", visible ? previewHeight : null,
+                "Shoulder-relative height · Neutral not saved", output, "Set neutral to enable wrist travel", true);
+        }
+
+        VisionMotionMetric TrunkVisionMotion(int slot, PerformerFrame pose, float now)
+        {
+            bool calibrated = controller.IsCalibrated;
+            string output = $"Target {TrunkTarget:+0.00;-0.00;0.00} · Trunk {TrunkPosition:+0.00;-0.00;0.00}";
+            if (!controller.HandProtocol)
+            {
+                bool hasPose = controller.TryReadPoseDebug(slot, Movement.RightHandHeight, now,
+                    out float wrist, out _, out float? neutral);
+                return new VisionMotionMetric("Trunk wrist input", hasPose ? wrist - (neutral ?? 0) : null,
+                    calibrated ? "Relative to neutral · Legacy" : "Neutral not saved", output,
+                    TrunkActive ? "Trunk active" : "Trunk inactive", true);
+            }
+
+            int side = trunkSide != 0 ? trunkSide : NoseSide(pose);
+            bool visible = TryTrunkSignal(pose, side, calibrated, out float height, out _, out _);
+            var settings = controller.gestures;
+            float gained = height * (height >= 0 ? settings.trunkUpGain : settings.trunkDownGain);
+            string reference = calibrated ? (visible ? $"Gain {gained:+0.000;-0.000;0.000} · Dead zone ±{settings.trunkDisplacementDeadZone:F3}"
+                : "No current head or wrist sample") : "Shoulder-relative height · Neutral not saved";
+            string status = !calibrated ? "Hold your nose while setting neutral" : !TrunkActive ? "Nose hold inactive"
+                : trunkSignalMask == 0 ? "Holding briefly through tracking loss" : "Nose hold active";
+            return new VisionMotionMetric(calibrated ? "Head up / down Δ" : "Head height", visible ? height : null,
+                reference, output, status, true);
+        }
+
+        VisionMotionMetric DrinkerVisionMotion(int slot, PerformerFrame pose, float now)
+        {
+            var settings = controller.gestures;
+            bool usesHands = controller.HandProtocol;
+            float near = usesHands ? settings.drinkNear : MouthNear;
+            float hold = usesHands ? settings.drinkHold : HoldSeconds;
+            float cooldown = usesHands ? settings.drinkCooldown : Cooldown;
+            float? distance = null;
+            SojuphantHand hand = null;
+            if (usesHands && pose?.hands != null)
+            {
+                bool current = MouthDistance >= 0 && lastMouthSample == controller.LastCameraPacket;
+                foreach (var candidate in pose.hands)
+                {
+                    if (candidate.MouthDistance < 0) continue;
+                    if (current && candidate.side == drinkSide) { hand = candidate; break; }
+                    if (hand == null || candidate.MouthDistance < hand.MouthDistance) hand = candidate;
+                }
+                if (hand != null) distance = hand.MouthDistance;
+            }
+            bool estimated = false;
+            if (!distance.HasValue && controller.TryReadMouthDebug(slot, now, out float poseDistance, out _))
+            {
+                estimated = true;
+                distance = poseDistance;
+            }
+            string reference = usesHands ? $"Near ≤ {near:F2} · Direct ≤ {Mathf.Min(near, settings.drinkDirectNear):F2}"
+                : $"Near ≤ {near:F2} · Reset ≥ {MouthFar:F2}";
+            string output = hand != null ? $"{WristName(hand.side)} hand · Grip {hand.Grip:F2} / max {settings.drinkGrip:F2}"
+                : estimated && usesHands ? "Pose estimate · Hand not matched" : "Distance in shoulder widths";
+            string status = Mode == SojuphantMode.ThreePlayer && !controller.IsCalibrated ? "Waiting for group neutral"
+                : now - lastDrink < cooldown ? "Drink cooldown" : drinkConsumed ? "Move hand away to rearm"
+                : nearSince >= 0 ? $"Hold {Mathf.Max(0, lastMouthSample - nearSince):F2} / {hold:F2} s"
+                : !distance.HasValue ? "Show a hand and your mouth"
+                : estimated && usesHands ? "Need a matched hand for the gesture"
+                : drinkArmed ? "Armed · Bring hand closer" : "Waiting for a close gesture";
+            return new VisionMotionMetric("Hand to mouth", distance, reference, output, status);
+        }
+
+        static string WristName(int side) => side == 1 ? "Left" : "Right";
 
         internal string CameraInstruction()
         {
@@ -247,11 +530,14 @@ namespace DigiPhant
         void SampleNavigator(int slot, float now, float dt)
         {
             var settings = controller.gestures;
-            bool hasRoll = controller.IsCalibrated && controller.TryHeadRoll(slot, now, out _, out _, out _);
-            controller.TryHeadRoll(slot, now, out _, out _, out float angle);
+            bool rollVisible = controller.TryHeadRoll(slot, now, out _, out _, out float angle);
+            bool canBridge = Mode != SojuphantMode.ThreePlayer || controller.CanBridgeGroupGap(slot);
+            bool hasRoll = controller.IsCalibrated && rollVisible && canBridge;
             HeadRoll = hasRoll ? angle : 0;
             float target = hasRoll ? Map(angle * settings.rollSensitivity, settings.rollDeadZone,
                 Mathf.Max(settings.rollDeadZone + .1f, settings.fullRoll)) : 0;
+            if (controller.IsCalibrated && !hasRoll && canBridge)
+                target = lastRollCommand * MotionGapWeight(now - lastRollValid);
             filteredSteering = !hasRoll || target == 0 || settings.rollSmoothing <= 0 ? target
                 : Mathf.Lerp(filteredSteering, target, 1 - Mathf.Exp(-settings.rollSmoothing * dt));
             Steering = filteredSteering;
@@ -260,8 +546,6 @@ namespace DigiPhant
                 lastRollValid = controller.LastCameraPacket;
                 lastRollCommand = Steering;
             }
-            else if (controller.CanBridgeGroupGap(slot))
-                Steering = lastRollCommand * GroupGapWeight(now - lastRollValid);
 
             if (!settings.experimentalFingerTravel)
             {
@@ -299,43 +583,123 @@ namespace DigiPhant
         static float Scale(float value, float start, float full) =>
             Mathf.InverseLerp(start, Mathf.Max(start + .001f, full), value);
 
-        bool TryWrist(int slot, int side, float now, out float height, out float confidence)
+        bool ReadPoseWrist(PerformerFrame pose, int side, out float height, out float confidence)
         {
             height = confidence = 0;
-            if (side == 0 || controller.GesturePose(slot, now) == null) return false;
-            var movement = side == 1 ? Movement.LeftHandHeight : Movement.RightHandHeight;
-            return controller.TryReadPoseDebug(slot, movement, now, out height, out confidence, out _)
-                && confidence >= controller.minimumConfidence;
+            if (pose == null || side == 0) return false;
+            height = Mathf.Clamp(pose.values[side - 1], -3, 3);
+            confidence = pose.confidence[side - 1];
+            float imageY = pose.wristImageY?[side - 1] ?? .5f;
+            return imageY >= 0 && imageY <= 1 && confidence > 0 && confidence >= controller.minimumConfidence;
         }
 
-        int PreferredWrist(int slot, float now, out float height)
+        bool ReadShoulderWrist(PerformerFrame pose, int side, out float height, out float confidence)
         {
-            bool left = TryWrist(slot, 1, now, out float leftHeight, out _);
-            bool right = TryWrist(slot, 2, now, out float rightHeight, out _);
-            int side = left && (!right || leftHeight >= rightHeight) ? 1 : right ? 2 : 0;
-            height = side == 1 ? leftHeight : side == 2 ? rightHeight : 0;
-            return side;
+            height = confidence = 0;
+            if (side == 0 || !ReadTrunkHeight(pose, side + 2, out height, out confidence)) return false;
+            float imageY = pose.trunkHeights[(side + 2) * 3 + 2];
+            return imageY >= 0 && imageY <= 1;
         }
 
-        internal void CaptureGestureNeutral(float now)
+        bool TryWristDelta(PerformerFrame pose)
+        {
+            if (!TryReadWristControl(pose, out handHeight, out handConfidence, out activeWristNeutral, out wristSource))
+                return false;
+            handDelta = handHeight - activeWristNeutral;
+            return true;
+        }
+
+        bool TryReadWristControl(PerformerFrame pose, out float height, out float confidence, out float neutral, out string source)
+        {
+            height = confidence = neutral = 0;
+            if (neutralHand.HasValue && ReadPoseWrist(pose, navigatorSide, out height, out confidence))
+            {
+                source = "Pose wrist";
+                neutral = neutralHand.Value;
+                return true;
+            }
+            if (neutralShoulderWrist.HasValue && ReadShoulderWrist(pose, navigatorSide, out height, out confidence))
+            {
+                source = "Shoulder-relative wrist";
+                neutral = neutralShoulderWrist.Value;
+                return true;
+            }
+            source = "No valid wrist";
+            return false;
+        }
+
+        int PreferredWrist(int slot, float now)
+        {
+            if (controller.GroupZoneContested(slot)) return 0;
+            return PreferredWrist(controller.GesturePose(slot, now));
+        }
+
+        int PreferredWrist(PerformerFrame pose)
+        {
+            bool left = ReadPoseWrist(pose, 1, out float leftHeight, out _);
+            bool right = ReadPoseWrist(pose, 2, out float rightHeight, out _);
+            bool leftShoulder = ReadShoulderWrist(pose, 1, out float leftBody, out _);
+            bool rightShoulder = ReadShoulderWrist(pose, 2, out float rightBody, out _);
+            if (!left && !leftShoulder) return right || rightShoulder ? 2 : 0;
+            if (!right && !rightShoulder) return 1;
+            if (left && right) return leftHeight >= rightHeight ? 1 : 2;
+            if (leftShoulder && rightShoulder) return leftBody >= rightBody ? 1 : 2;
+            if (pose.wristImageY != null && Array.TrueForAll(pose.wristImageY, y => y >= 0 && y <= 1))
+                return pose.wristImageY[0] <= pose.wristImageY[1] ? 1 : 2;
+            return left ? 1 : 2;
+        }
+
+        bool SaveNavigatorWrist(int slot, int side, float now)
+        {
+            if (side < 1 || side > 2 || controller.GroupZoneContested(slot)) return false;
+            return SaveNavigatorWrist(controller.GesturePose(slot, now), side);
+        }
+
+        bool SaveNavigatorWrist(PerformerFrame pose, int side)
+        {
+            if (side == 0) return false;
+            bool primary = ReadPoseWrist(pose, side, out float height, out _);
+            bool backup = ReadShoulderWrist(pose, side, out float shoulderHeight, out _);
+            if (!primary && !backup) return false;
+            navigatorSide = side;
+            neutralHand = primary ? height : null;
+            neutralShoulderWrist = backup ? shoulderHeight : null;
+            neutralWristImageY = pose.wristImageY;
+            calibratedUpRange = controller.gestures.travelUpRange;
+            calibratedDownRange = controller.gestures.travelDownRange;
+            navigatorMustRelease = false;
+            lastWristValid = controller.LastCameraPacket;
+            lastWristCommand = 0;
+            return true;
+        }
+
+        internal bool RecenterNavigatorWrist(int side, float now)
+        {
+            int slot = CameraSlot(SojuphantRole.Navigator);
+            if (slot == 0 || !controller.IsCalibrated || controller.gestures.experimentalFingerTravel
+                || !SaveNavigatorWrist(slot, side, now)) return false;
+            Forward = 0;
+            locomotion.StopTravelInput();
+            return true;
+        }
+
+        internal void CaptureGestureNeutral(float now, PerformerFrame[] averaged = null)
         {
             if (!controller.HandProtocol) return;
-            var settings = controller.gestures;
             int navigator = CameraSlot(SojuphantRole.Navigator);
-            if (navigator != 0 && !settings.experimentalFingerTravel)
+            if (navigator != 0 && !controller.gestures.experimentalFingerTravel)
             {
-                navigatorSide = PreferredWrist(navigator, now, out neutralHand);
-                neutralWristImageY = controller.GesturePose(navigator, now)?.wristImageY;
-                calibratedUpRange = settings.travelUpRange;
-                calibratedDownRange = settings.travelDownRange;
-                navigatorMustRelease = false;
-                lastWristValid = controller.LastCameraPacket;
-                lastWristCommand = 0;
+                if (averaged == null) SaveNavigatorWrist(navigator, PreferredWrist(navigator, now), now);
+                else
+                {
+                    var pose = averaged[navigator - 1];
+                    SaveNavigatorWrist(pose, PreferredWrist(pose));
+                }
             }
             int trunk = CameraSlot(SojuphantRole.Trunk);
             if (trunk != 0)
             {
-                var pose = controller.GesturePose(trunk, now);
+                var pose = averaged == null ? controller.GesturePose(trunk, now) : averaged[trunk - 1];
                 int side = NoseSide(pose);
                 Array.Clear(trunkNeutral, 0, trunkNeutral.Length);
                 for (int i = 0; i < trunkNeutral.Length; i++)
@@ -353,16 +717,21 @@ namespace DigiPhant
         void SampleWristTravel(int slot, float now, float steeringTarget)
         {
             var settings = controller.gestures;
-            bool visible = TryWrist(slot, navigatorSide, now, out handHeight, out handConfidence);
+            var pose = controller.GesturePose(slot, now);
+            bool contested = controller.GroupZoneContested(slot);
+            if (contested) wristSource = "No valid wrist";
+            bool visible = !contested && TryWristDelta(pose);
+            bool allowBriefGap = Mode != SojuphantMode.ThreePlayer || controller.CanBridgeGroupGap(slot);
+            float wristAge = now - lastWristValid;
             if (!visible && controller.IsCalibrated && !navigatorMustRelease && !navigationBrake
-                && controller.CanBridgeGroupGap(slot) && now - lastWristValid < GroupMotionGap)
+                && allowBriefGap && wristAge < MotionGap)
             {
-                Forward = lastWristCommand * GroupGapWeight(now - lastWristValid);
+                Forward = lastWristCommand * MotionGapWeight(wristAge);
                 GestureState = "Bridging a brief wrist gap";
                 return;
             }
-            handDelta = visible ? handHeight - neutralHand : 0;
-            bool centered = Mathf.Abs(handDelta * settings.travelSensitivity) <= settings.travelDeadZone;
+            float input = visible ? handDelta * settings.travelSensitivity : 0;
+            bool centered = Mathf.Abs(input) <= settings.travelDeadZone;
             if (!visible) navigatorMustRelease = true;
             else if (centered) navigatorMustRelease = false;
 
@@ -370,7 +739,7 @@ namespace DigiPhant
             if (!blocked)
             {
                 float range = handDelta >= 0 ? calibratedUpRange : calibratedDownRange;
-                Forward = Map(handDelta * settings.travelSensitivity, settings.travelDeadZone,
+                Forward = Map(input, settings.travelDeadZone,
                     Mathf.Max(range, settings.travelDeadZone + .01f));
                 if (Forward < 0 && !settings.enableReverse) Forward = 0;
             }
@@ -382,11 +751,12 @@ namespace DigiPhant
             if (blocked || centered) locomotion.StopTravelInput();
             if (navigationBrake && visible && centered && steeringTarget == 0) navigationBrake = false;
             if (navigationBrake) Steering = 0;
-            GestureState = !controller.IsCalibrated ? "Set neutral first" : !visible ? "Control wrist lost"
+            GestureState = !controller.IsCalibrated ? "Set neutral first" : contested ? "Navigator zone contested"
+                : !visible ? (pose == null ? "No current Navigator assignment" : "Control wrist outside frame or below cutoff")
                 : navigatorMustRelease ? "Return the same wrist to neutral"
                 : navigationBrake ? "Stop held: return wrist and head to neutral"
                 : centered ? "Inside wrist dead zone"
-                : handDelta < 0 && !settings.enableReverse ? "Reverse disabled" : "Wrist locked";
+                : handDelta < 0 && !settings.enableReverse ? "Reverse disabled" : Forward > 0 ? "Driving forward" : "Driving in reverse";
         }
 
         bool ValidNoseHold(SojuphantNoseHold hold) => hold != null && hold.distance >= 0
@@ -466,7 +836,10 @@ namespace DigiPhant
             }
             if (released || now - lastTrunkEvidence > settings.trunkOcclusionGrace) trunkSide = 0;
             TrunkActive = trunkSide != 0;
-            TrunkTarget = TrunkActive ? lastTrunkTarget : 0;
+            float age = now - lastTrunkEvidence;
+            float weight = trunkSignalMask != 0 ? 1 : 1 - Mathf.InverseLerp(MotionHold,
+                Mathf.Max(MotionHold + .001f, settings.trunkOcclusionGrace), age);
+            TrunkTarget = TrunkActive ? lastTrunkTarget * weight : 0;
         }
 
         void SampleDrinker(int slot, float now)
@@ -516,6 +889,9 @@ namespace DigiPhant
         internal void ResetGestureInputs()
         {
             navigatorSide = trunkSide = 0;
+            neutralHand = neutralShoulderWrist = null;
+            neutralWristImageY = null;
+            wristSource = null;
             lastWristValid = lastRollValid = float.NegativeInfinity;
             lastWristCommand = lastRollCommand = 0;
             lastTrunkEvidence = float.NegativeInfinity;
@@ -597,10 +973,11 @@ namespace DigiPhant
                     : "Lift your left wrist to travel. Lean or tilt your shoulders to turn.");
                 if (CameraSlot(SojuphantRole.Navigator) != 0 && controller.HandProtocol
                     && !controller.gestures.experimentalFingerTravel && controller.IsCalibrated
-                    && TryWrist(CameraSlot(SojuphantRole.Navigator), navigatorSide, now, out float wrist, out _))
+                    && !controller.GroupZoneContested(CameraSlot(SojuphantRole.Navigator))
+                    && TryWristDelta(controller.GesturePose(CameraSlot(SojuphantRole.Navigator), now)))
                 {
                     var settings = controller.gestures;
-                    float delta = (wrist - neutralHand) * settings.travelSensitivity;
+                    float delta = handDelta * settings.travelSensitivity;
                     if (Mathf.Abs(delta) > settings.travelDeadZone + .05f
                         && GUILayout.Button(delta > 0 ? "Save this forward limit" : "Save this reverse limit"))
                     {
@@ -718,14 +1095,19 @@ namespace DigiPhant
                             GUILayout.Label($"{label}: no assigned pose sample");
                             continue;
                         }
-                        string screen = imageY != null && imageY[side - 1] >= 0 ? $"{imageY[side - 1]:P1}" : "—";
+                        string screen = imageY != null && imageY[side - 1] >= 0 && imageY[side - 1] <= 1
+                            ? $"{imageY[side - 1]:P1}" : "Outside frame / missing";
                         string neutralY = controller.IsCalibrated && neutralWristImageY != null
                             && neutralWristImageY[side - 1] >= 0 ? $"{neutralWristImageY[side - 1]:P1}" : "—";
                         string lost = quality < controller.minimumConfidence ? " · below cutoff" : "";
-                        GUILayout.Label($"{label} · Y {screen} · Neutral Y {neutralY}\nBody height {height:F3} · Confidence {quality:F2}{lost}");
+                        string secondary = ReadShoulderWrist(controller.GesturePose(slot, now), side, out float shoulder, out float shoulderQuality)
+                            ? $"Shoulder-relative {shoulder:F3} ({shoulderQuality:F2})" : "Shoulder-relative unavailable";
+                        GUILayout.Label($"{label}  ·  Y {screen}  ·  Neutral Y {neutralY}\nPose height {height:F3} ({quality:F2}){lost}  ·  {secondary}");
                     }
-                    if (controller.IsCalibrated)
-                        GUILayout.Label($"Control neutral {neutralHand:F3} · Body Δ {handDelta:+0.000;-0.000;0.000} · Dead zone ±{controller.gestures.travelDeadZone:F3} after gain");
+                    if (controller.IsCalibrated && wristSource != null && wristSource != "No valid wrist")
+                        GUILayout.Label($"{wristSource}   Height {handHeight:F3}   Neutral {activeWristNeutral:F3}   Confidence {handConfidence:F2}\n"
+                            + $"Delta {handDelta:+0.000;-0.000;0.000}   After gain {handDelta * controller.gestures.travelSensitivity:+0.000;-0.000;0.000}");
+                    GUILayout.Label($"Dead zone ±{controller.gestures.travelDeadZone:F3}   Full input +{calibratedUpRange:F2} / -{calibratedDownRange:F2}");
                 }
                 GUILayout.Label($"Forward {Mathf.Max(0, Forward):F2} · Reverse {Mathf.Max(0, -Forward):F2} · Steering {Steering:F2}");
                 GUILayout.Label($"Speed command {locomotion.CurrentSpeed:F2} · {locomotion.MovementBlockReason ?? locomotion.CurrentAction}");
@@ -759,6 +1141,27 @@ namespace DigiPhant
             if (slot != 0)
                 GUILayout.Label($"P{slot} Drinker · {Side(drinkSide)} hand · Distance {MouthDistance:F2} · {(drinkConsumed ? "Move away" : nearSince >= 0 ? "Holding near mouth" : drinkArmed ? "Armed" : "Waiting for hand")}");
         }
+
+        internal void DrawNavigatorTuning(float now)
+        {
+            if (CameraSlot(SojuphantRole.Navigator) == 0 || !controller.IsCalibrated
+                || !controller.HandProtocol || controller.gestures.experimentalFingerTravel) return;
+            var settings = controller.gestures;
+            GUILayout.Space(10);
+            GUILayout.Label($"Navigator sensitivity {settings.travelSensitivity:F2}");
+            float sensitivity = GUILayout.HorizontalSlider(settings.travelSensitivity, .40f, 3f);
+            if (sensitivity != Mathf.Clamp(settings.travelSensitivity, .40f, 3f)) settings.travelSensitivity = sensitivity;
+            GUILayout.Label("Hold the chosen wrist at rest before setting its neutral height.");
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Set left wrist neutral"))
+                wristCalibrationMessage = RecenterNavigatorWrist(1, now) ? "Left wrist neutral saved." : "Show the left wrist and both shoulders.";
+            if (GUILayout.Button("Set right wrist neutral"))
+                wristCalibrationMessage = RecenterNavigatorWrist(2, now) ? "Right wrist neutral saved." : "Show the right wrist and both shoulders.";
+            GUILayout.EndHorizontal();
+            if (!string.IsNullOrEmpty(wristCalibrationMessage)) GUILayout.Label(wristCalibrationMessage);
+        }
+
+        string wristCalibrationMessage;
 
         string Source(SojuphantRole role, float now)
         {

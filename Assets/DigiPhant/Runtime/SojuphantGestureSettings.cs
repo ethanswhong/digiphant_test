@@ -23,7 +23,7 @@ namespace DigiPhant
         [Min(.1f)] public float handSwitchDelay = .35f;
         [Min(0)] public float trunkNoseRadius = .55f;
         [Min(0)] public float trunkNoseReleaseSlack = .20f;
-        [Min(0)] public float trunkOcclusionGrace = .28f;
+        [Min(0)] public float trunkOcclusionGrace = .40f;
         [Min(0)] public float trunkDisplacementDeadZone = .008f;
         [Min(.01f)] public float trunkUpRange = .065f;
         [Min(.01f)] public float trunkDownRange = .085f;
