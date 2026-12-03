@@ -1,0 +1,50 @@
+diff --git a/Tracking/bridge.py b/Tracking/bridge.py
+index f55589c..70f81fb 100644
+--- a/Tracking/bridge.py
++++ b/Tracking/bridge.py
+@@ -46,6 +46,28 @@ def extract_features(landmarks, upper_body_only=False):
+     return hip, [max(-3, min(3, v)) for v in raw], [quality(g) for g in groups]
+ 
+ 
++def hand_to_mouth(landmarks, aspect_ratio):
++    """Return the nearest confident wrist-to-mouth distance in shoulder widths."""
++    def point(index):
++        p = landmarks[index]
++        return p.x * aspect_ratio, p.y
++
++    def quality(*indices):
++        return min(min(landmarks[i].visibility, landmarks[i].presence) for i in indices)
++
++    shoulders = math.dist(point(11), point(12))
++    if not math.isfinite(shoulders) or shoulders < .025:
++        return [0.0, 0.0]
++    mouth = tuple((a + b) / 2 for a, b in zip(point(9), point(10)))
++    candidates = []
++    for wrist in (15, 16):
++        confidence = quality(9, 10, 11, 12, wrist)
++        distance = math.dist(point(wrist), mouth) / shoulders
++        if confidence >= .5 and math.isfinite(distance):
++            candidates.append((distance, confidence))
++    return list(min(candidates)) if candidates else [0.0, 0.0]
++
++
+ class PerformerTracker:
+     """Small-group nearest-position assignment with ambiguity rejection.
+ 
+@@ -209,10 +231,13 @@ def main():
+                     if confidence[4] >= .5:
+                         observations.append((center, values, confidence, landmarks))
+                 assignments = tracker.assign([o[0] for o in observations])
+-                packet = {'version': 1, 'performerCount': args.people, 'upperBodyOnly': args.upper_body_only, 'people': [dict(slot=slot, values=observations[i][1], confidence=observations[i][2])
+-                                                 for slot, i in assignments.items()]}
+-                sender.sendto(json.dumps(packet, allow_nan=False).encode(), ('127.0.0.1', args.port))
+                 h, w = frame.shape[:2]
++                people = [dict(slot=slot, values=observations[i][1], confidence=observations[i][2],
++                               mouth=hand_to_mouth(observations[i][3], w / h))
++                          for slot, i in assignments.items()]
++                packet = {'version': 1, 'performerCount': args.people,
++                          'upperBodyOnly': args.upper_body_only, 'people': people}
++                sender.sendto(json.dumps(packet, allow_nan=False).encode(), ('127.0.0.1', args.port))
+                 # Draw every detection, even while waiting for the full group or
+                 # rejecting an ambiguous identity. Only assigned bodies drive Unity.
+                 slots = {id(observations[i][3]): slot for slot, i in assignments.items()}

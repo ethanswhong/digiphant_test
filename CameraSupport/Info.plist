@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>org.digiphant.camera</string>
+    <key>CFBundleExecutable</key><string>DigiPhantCamera</string>
+    <key>CFBundleName</key><string>DigiPhant Camera</string>
+    <key>CFBundleDisplayName</key><string>DigiPhant Camera</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSUIElement</key><true/>
+    <key>NSCameraUsageDescription</key><string>DigiPhant Camera uses video for local pose tracking and the Unity preview.</string>
+</dict>
+</plist>

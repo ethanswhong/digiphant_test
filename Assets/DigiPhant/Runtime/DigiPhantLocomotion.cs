@@ -58,12 +58,17 @@ namespace DigiPhant
         [Range(0, 20)] public float inputSmoothing = 6;
         [Tooltip("Maximum travel distance from the starting point, in Unity units. Zero disables the limit.")]
         [Min(0)] public float stageRadius = 15;
+        [Tooltip("Show the travel boundary and collider diagnostics in the Unity Scene view.")]
+        public bool showNavigationDebug;
         [Range(-1, 1)] public float testForward;
         [Range(-1, 1)] public float testSteering;
         public string CurrentAction { get; private set; } = "Idle";
         public float CurrentSpeed { get; private set; }
+        public string MovementBlockReason { get; private set; }
+        public Vector3 TravelOrigin => initialised ? startPosition : travelRoot.position;
         public bool AnimationActive => graph.IsValid();
         DigiPhantController controller;
+        CharacterController bodyCollider;
         PlayableGraph graph;
         AnimationMixerPlayable mixer;
         AnimationClipPlayable[] playables;
@@ -87,6 +92,7 @@ namespace DigiPhant
             controller = GetComponent<DigiPhantController>();
             startPosition = travelRoot.position;
             startRotation = travelRoot.rotation;
+            bodyCollider = elephantAnimator.GetComponent<CharacterController>();
             if (followCamera) { cameraStart = followCamera.transform.position; cameraOffset = cameraStart - startPosition; }
             motionPosition = animationMotionRoot.localPosition;
             motionRotation = animationMotionRoot.localRotation;
@@ -142,19 +148,27 @@ namespace DigiPhant
                     if (source != null) source.performer = Mathf.Clamp(source.performer, 1, count);
             StopMotion();
         }
+        internal void StopTravelInput() => throttle = CurrentSpeed = 0;
+
         public void StopMotion()
         {
             testForward = testSteering = throttle = turn = CurrentSpeed = 0;
             CurrentAction = "Idle";
+            MovementBlockReason = null;
         }
-        public bool Evaluate(float now, float dt)
+        public bool Evaluate(float now, float dt, SojuphantRoles roles = null)
         {
             if (!enableLocomotion) { StopAnimation(); return false; }
             if (!StartAnimation()) return false;
             dt = Mathf.Clamp(dt, 0, .1f);
             float desiredForward = testForward, desiredTurn = testSteering;
             bool valid = true;
-            if (controller.inputMode == InputMode.Camera)
+            if (roles)
+            {
+                desiredForward = roles.Forward;
+                desiredTurn = roles.Steering;
+            }
+            else if (controller.inputMode == InputMode.Camera)
             {
                 bool moving = forward.TryRead(controller, now, out desiredForward);
                 bool turning = steering.TryRead(controller, now, out desiredTurn);
@@ -167,7 +181,8 @@ namespace DigiPhant
                 throttle = Mathf.Lerp(throttle, Mathf.Clamp(desiredForward, -1, 1), blend);
                 turn = Mathf.Lerp(turn, Mathf.Clamp(desiredTurn, -1, 1), blend);
             }
-            if (Mathf.Abs(throttle) < .015f) throttle = 0;
+            // Only snap a released control to zero. A held low command must accumulate.
+            if (desiredForward == 0 && Mathf.Abs(throttle) < .015f) throttle = 0;
             if (Mathf.Abs(turn) < .015f) turn = 0;
             bool running = throttle > runThreshold;
             CurrentSpeed = throttle < 0 ? throttle * backwardSpeed : throttle <= runThreshold
@@ -191,7 +206,9 @@ namespace DigiPhant
             animationMotionRoot.localPosition = motionPosition;
             animationMotionRoot.localRotation = motionRotation;
             travelRoot.Rotate(Vector3.up, turn * turnDegreesPerSecond * dt, Space.World);
-            Vector3 destination = travelRoot.position + travelRoot.forward * CurrentSpeed * dt;
+            Vector3 position = travelRoot.position;
+            Vector3 destination = position + travelRoot.forward * CurrentSpeed * dt;
+            MovementBlockReason = null;
             if (stageRadius > 0)
             {
                 Vector3 offset = destination - startPosition;
@@ -199,10 +216,28 @@ namespace DigiPhant
                 if (offset.magnitude > stageRadius)
                 {
                     destination = startPosition + Vector3.ClampMagnitude(offset, stageRadius);
+                    MovementBlockReason = "Travel boundary";
                     CurrentAction += " · stage edge";
                 }
             }
             destination.y = startPosition.y;
+            Vector3 displacement = destination - position;
+            if (bodyCollider && bodyCollider.enabled && displacement.sqrMagnitude > 0)
+            {
+                // Sweep the prefab capsule, then transfer its accepted motion to the travel parent.
+                // Restoring its local pose keeps the rig and animation anchored to that parent.
+                Transform body = bodyCollider.transform;
+                Vector3 localPosition = body.localPosition;
+                Vector3 beforeMove = body.position;
+                CollisionFlags hits = bodyCollider.Move(displacement);
+                Vector3 accepted = body.position - beforeMove;
+                body.localPosition = localPosition;
+                accepted.y = 0;
+                destination = position + accepted;
+                if ((hits & CollisionFlags.Sides) != 0)
+                    MovementBlockReason = MovementBlockReason == null
+                        ? "Obstacle collision" : "Travel boundary and obstacle collision";
+            }
             travelRoot.position = destination;
             if (followElephant && followCamera) followCamera.transform.position = destination + cameraOffset;
             return true;
@@ -212,6 +247,7 @@ namespace DigiPhant
             if (!Initialise()) return;
             StopMotion();
             travelRoot.SetPositionAndRotation(startPosition, startRotation);
+            if (bodyCollider && bodyCollider.enabled) Physics.SyncTransforms();
             if (followCamera) followCamera.transform.position = cameraStart;
             controller.InvalidateCalibration();
         }

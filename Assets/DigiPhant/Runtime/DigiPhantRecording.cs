@@ -28,9 +28,9 @@ namespace DigiPhant
 #if UNITY_EDITOR
             var controller = GetComponent<DigiPhantController>();
             var preview = GetComponent<DigiPhantCameraPreview>();
-            if (controller == null || controller.inputMode != InputMode.Camera || !controller.IsCalibrated ||
+            if (controller == null || controller.inputMode != InputMode.Camera || !controller.IsRecordingPoseReady ||
                 preview == null || !preview.HasLiveFrame)
-            { Status = "Select Camera, wait for live preview and calibrate before recording."; return; }
+            { Status = "Select a camera input mode, wait for live preview, and calibrate camera navigation or trunk controls before recording."; return; }
             controller.showControls = true;
             preview.showPreview = true;
             tracking = Path.GetFullPath(Path.Combine(Application.dataPath, "../DigiPhantStarter/Tracking"));

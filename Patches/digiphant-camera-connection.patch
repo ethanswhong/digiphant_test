@@ -1,0 +1,98 @@
+--- a/Tracking/bridge.py
++++ b/Tracking/bridge.py
+@@ -5,7 +5,9 @@
+ import json
+ import math
+ from pathlib import Path
++import signal
+ import socket
++import sys
+ import time
+ 
+ FEATURES = ('LeftHandHeight', 'RightHandHeight', 'LeftFootLift', 'RightFootLift', 'Lean', 'ArmSpread')
+@@ -140,16 +142,38 @@
+     return None
+ 
+ 
++
++def mac_camera_status():
++    """Read AVFoundation's status in the Python process without requesting access."""
++    import ctypes
++    objc = ctypes.CDLL('/usr/lib/libobjc.A.dylib')
++    av = ctypes.CDLL('/System/Library/Frameworks/AVFoundation.framework/AVFoundation')
++    pointer = ctypes.c_void_p
++    objc.objc_getClass.argtypes, objc.objc_getClass.restype = [ctypes.c_char_p], pointer
++    objc.sel_registerName.argtypes, objc.sel_registerName.restype = [ctypes.c_char_p], pointer
++    message = ctypes.CFUNCTYPE(ctypes.c_long, pointer, pointer, pointer)(('objc_msgSend', objc))
++    return message(objc.objc_getClass(b'AVCaptureDevice'),
++                   objc.sel_registerName(b'authorizationStatusForMediaType:'),
++                   pointer.in_dll(av, 'AVMediaTypeVideo'))
++
++
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('--people', type=int, choices=(1, 2, 3, 4), default=3)
+     parser.add_argument('--no-window', action='store_true', help='Preview is displayed inside Unity instead')
+     parser.add_argument('--upper-body-only', action='store_true', help='Use shoulders and hands; feet and hips may be out of frame')
+     parser.add_argument('--camera', type=int, default=0)
++    parser.add_argument('--session', default='', help=argparse.SUPPRESS)
++    parser.add_argument('--authorization-status', action='store_true', help=argparse.SUPPRESS)
+     parser.add_argument('--port', type=int, default=5055)
+     parser.add_argument('--model', type=Path, default=Path(__file__).parent / 'pose_landmarker_full.task')
+     parser.add_argument('--download-model', action='store_true', help='Download the official model if missing')
+     args = parser.parse_args()
++    if args.authorization_status:
++        print(mac_camera_status() if sys.platform == 'darwin' else 'unavailable')
++        return
++    if args.session and sys.platform == 'darwin' and mac_camera_status() != 3:
++        raise SystemExit('Python capture not authorized in this macOS process. No capture was attempted.')
+     if not 1024 <= args.port <= 65533:
+         parser.error('--port must be between 1024 and 65533')
+     if not args.model.exists():
+@@ -172,17 +196,25 @@
+         min_pose_detection_confidence=.5, min_pose_presence_confidence=.5,
+         min_tracking_confidence=.5)
+     tracker = PerformerTracker(args.people)
+-    camera = cv2.VideoCapture(args.camera)
+-    if not camera.isOpened():
+-        raise SystemExit('Camera could not open. Check permissions or try --camera 1.')
+     sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+     try:
+         sender.bind(('127.0.0.1', args.port + 1))
+         sender.setblocking(False)
+     except OSError:
++        sender.close()
++        raise SystemExit('Another camera bridge is already running. Stop it and retry.')
++
++    backend = cv2.CAP_AVFOUNDATION if sys.platform == 'darwin' else cv2.CAP_ANY
++    camera = cv2.VideoCapture(args.camera, backend)
++    if not camera.isOpened():
+         camera.release()
+         sender.close()
+-        raise SystemExit('Another camera bridge is already running. Close its preview with Q first.')
++        raise SystemExit('Camera could not open. Check permissions, device availability, or another camera app.')
++
++    def stop_bridge(_signum, _frame):
++        raise SystemExit(0)
++
++    signal.signal(signal.SIGTERM, stop_bridge)
+     edges = [(11, 12), (11, 23), (12, 24), (23, 24), (11, 13), (13, 15),
+              (12, 14), (14, 16), (23, 25), (25, 27), (24, 26), (26, 28),
+              (27, 29), (29, 31), (27, 31), (28, 30), (30, 32), (28, 32),
+@@ -236,7 +268,7 @@
+                                mouth=hand_to_mouth(observations[i][3], w / h))
+                           for slot, i in assignments.items()]
+                 packet = {'version': 1, 'performerCount': args.people,
+-                          'upperBodyOnly': args.upper_body_only, 'people': people}
++                          'upperBodyOnly': args.upper_body_only, 'people': people, 'session': args.session}
+                 sender.sendto(json.dumps(packet, allow_nan=False).encode(), ('127.0.0.1', args.port))
+                 # Draw every detection, even while waiting for the full group or
+                 # rejecting an ambiguous identity. Only assigned bodies drive Unity.
+@@ -291,7 +323,6 @@
+                 if key == ord('r'):
+                     tracker.reset()
+     finally:
+-        sender.sendto(b'{"version":1,"people":[]}', ('127.0.0.1', args.port))
+         sender.close()
+         camera.release()
+         cv2.destroyAllWindows()

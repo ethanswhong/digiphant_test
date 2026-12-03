@@ -1,0 +1,763 @@
+--- a/Tracking/bridge.py
++++ b/Tracking/bridge.py
+@@ -1,4 +1,6 @@
+ """DigiPhant camera -> local Unity UDP bridge. Run with --help for setup options."""
++from contextlib import ExitStack
++from copy import copy
+ import argparse
+ import errno
+ import itertools
+@@ -7,9 +9,12 @@
+ from pathlib import Path
+ import signal
+ import socket
++import struct
+ import sys
+ import time
+ 
++from hand_controls import HAND_EDGES, associate, head_roll, trunk_heights, nose_holds
++
+ FEATURES = ('LeftHandHeight', 'RightHandHeight', 'LeftFootLift', 'RightFootLift', 'Lean', 'ArmSpread')
+ MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task'
+ 
+@@ -70,6 +75,28 @@
+     return list(min(candidates)) if candidates else [0.0, 0.0]
+ 
+ 
++
++def recover_lane_pose(rgb, observations, upper_body_only, detect, next_lane, padding=.11):
++    """Try one missing role zone on this frame, with horizontal room for arms."""
++    occupied = {min(2, int(center[0] * 3)) for center, *_ in observations if 0 <= center[0] <= 1}
++    lane = next((i % 3 for i in range(next_lane, next_lane + 3) if i % 3 not in occupied), None)
++    if lane is None:
++        return None, next_lane
++    width = rgb.shape[1]
++    left = int(max(0, lane / 3 - padding) * width)
++    right = int(min(1, (lane + 1) / 3 + padding) * width)
++    start, scale = left / width, (right - left) / width
++    for cropped in detect(rgb[:, left:right].copy()):
++        landmarks = [copy(point) for point in cropped]
++        for point in landmarks:
++            point.x = start + point.x * scale
++            point.z *= scale
++        center, values, confidence = extract_features(landmarks, upper_body_only)
++        if (confidence[4] >= .5 and lane / 3 <= center[0] < (lane + 1) / 3
++                and all(math.dist(center, old[0]) > .12 for old in observations)):
++            return (center, values, confidence, landmarks), (lane + 1) % 3
++    return None, (lane + 1) % 3
++
+ class PerformerTracker:
+     """Small-group nearest-position assignment with ambiguity rejection.
+ 
+@@ -80,12 +107,73 @@
+             raise ValueError("Choose 1, 2, 3, or 4 people")
+         self.count = count
+         self.max_distance = max_distance
+-        self.positions = None
++        self.setup = ''
++        self.recalibration_sensitivity = .35
++        self.reset()
+ 
+     def reset(self):
+         self.positions = None
++        self.lane_mask = 0
++        self.lane_samples = [None, None, None]
++        self.lane_conflicts = {}
++        self.role_revision = 0
++        self.lanes_ready = 0
++        self.lanes_latched = False
++        self.lane_conflict_mask = 0
+ 
+-    def assign(self, centers):
++    def use_setup(self, setup):
++        if setup != self.setup:
++            self.setup = setup
++            self.reset()
++
++    @property
++    def registered(self):
++        return self.lanes_ready if self.setup else len(self.positions or [])
++
++    def assign_zones(self, centers, now):
++        # Camera coordinates are opposite the mirrored display.
++        lanes = [[], [], []]
++        for index, (x, _) in enumerate(centers):
++            if 0 <= x <= 1:
++                lanes[min(2, int(x * 3))].append(index)
++        result = {lane + 1: entries[0] for lane, entries in enumerate(lanes) if len(entries) == 1}
++        for lane, entries in enumerate(lanes):
++            if len(entries) > 1:
++                previous_conflict = self.lane_conflicts.get(lane, (now, now))
++                start = previous_conflict[0] if now - previous_conflict[1] <= .25 else now
++                self.lane_conflicts[lane] = (start, now)
++        self.lane_conflict_mask = sum(1 << lane for lane, entries in enumerate(lanes) if len(entries) > 1)
++        previous = self.lane_samples[:]
++        changed = False
++        for slot, index in result.items():
++            lane = slot - 1
++            center = centers[index]
++            old = previous[lane]
++            distance = math.dist(old[1], center) if old else math.inf
++            # Positions are only a continuity hint. Zone membership determines the role.
++            sensitivity = self.recalibration_sensitivity
++            margin = .055 - .04 * sensitivity
++            inside = min(center[0] - lane / 3, (lane + 1) / 3 - center[0]) >= margin
++            crossed = inside and any(other != lane and item is not None and now - item[0] < .40
++                          and math.dist(item[1], center) < min(.11, distance - .035)
++                          for other, item in enumerate(previous))
++            conflict = self.lane_conflicts.pop(lane, None)
++            long_conflict = conflict is not None and conflict[1] - conflict[0] >= .65 - .50 * sensitivity
++            changed |= crossed or (old is not None and (
++                long_conflict or now - old[0] > 2.0 - 1.35 * sensitivity or distance > .27 - .12 * sensitivity))
++            self.lane_samples[lane] = (now, center)
++        if changed:
++            self.role_revision += 1
++        if len(result) == 3:
++            self.lanes_latched = True
++        self.lane_mask = sum(1 << lane for lane, (entries, sample) in enumerate(zip(lanes, self.lane_samples))
++                             if len(entries) <= 1 and sample is not None and now - sample[0] <= .24)
++        self.lanes_ready = 3 if self.lanes_latched else min(2, len(result))
++        return result
++
++    def assign(self, centers, now=None):
++        if self.setup:
++            return self.assign_zones(centers, time.monotonic() if now is None else now)
+         if self.positions is None:
+             if len(centers) < self.count:
+                 return {}
+@@ -104,9 +192,11 @@
+         candidates.sort()
+         best = candidates[0]
+         # Avoid arbitrary role swaps when two assignments are almost equally plausible.
+-        if len(candidates) > 1 and candidates[1][0] == best[0] and candidates[1][1] - best[1] < .015:
++        plausible = [match[2] for match in candidates if match[0] == best[0] and match[1] - best[1] < .015]
++        if not self.setup and len(plausible) > 1:
+             return {}
+-        result = {s + 1: i for s, i in enumerate(best[2]) if i >= 0}
++        result = {s + 1: i for s, i in enumerate(best[2])
++                  if i >= 0 and all(match[s] == i for match in plausible)}
+         for slot, index in result.items():
+             self.positions[slot - 1] = centers[index]
+         return result
+@@ -125,17 +215,18 @@
+     return None
+ 
+ 
+-def encode_preview(frame, cv2):
++def encode_preview(frame, cv2, hd=False):
+     """Fit one low-latency JPEG into a local UDP datagram, preserving aspect ratio."""
+     height, width = frame.shape[:2]
+-    scale = min(320 / width, 240 / height)
++    max_width, max_height, limit = (640, 480, 56000) if hd else (320, 240, 8000)
++    scale = min(1, max_width / width, max_height / height)
+     preview = cv2.resize(frame, (max(1, round(width * scale)), max(1, round(height * scale))))
+     # Stay below macOS's commonly configured 9216-byte UDP send limit.
+     # JPEG size depends on scene detail, so reduce quality and then dimensions.
+     for _ in range(4):
+-        for quality in (65, 45, 25):
++        for quality in ((80, 68, 52) if hd else (65, 45, 25)):
+             ok, encoded = cv2.imencode('.jpg', preview, [cv2.IMWRITE_JPEG_QUALITY, quality])
+-            if ok and len(encoded) <= 8000:
++            if ok and len(encoded) <= limit:
+                 return encoded.tobytes()
+         h, w = preview.shape[:2]
+         preview = cv2.resize(preview, (max(1, w // 2), max(1, h // 2)))
+@@ -143,6 +234,14 @@
+ 
+ 
+ 
++def preview_datagrams(jpeg, frame_number):
++    chunk_size = 7800  # Stay below the macOS local UDP datagram limit.
++    total = (len(jpeg) + chunk_size - 1) // chunk_size
++    for index in range(total):
++        start = index * chunk_size
++        yield struct.pack('!4sIHH', b'SJP1', frame_number & 0xffffffff, index, total) + jpeg[start:start + chunk_size]
++
++
+ def mac_camera_status():
+     """Read AVFoundation's status in the Python process without requesting access."""
+     import ctypes
+@@ -195,6 +294,7 @@
+         running_mode=vision.RunningMode.VIDEO, num_poses=4,
+         min_pose_detection_confidence=.5, min_pose_presence_confidence=.5,
+         min_tracking_confidence=.5)
++    hand_model = Path(__file__).with_name('hand_landmarker.task')
+     tracker = PerformerTracker(args.people)
+     sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+     try:
+@@ -222,60 +322,154 @@
+     colors = [(100, 230, 100), (255, 180, 80), (100, 160, 255), (220, 100, 230)]
+     previous_timestamp = -1
+     last_preview = 0.0
+-    print('Stand side by side, all visible. IDs start left-to-right in the unmirrored preview.')
++    print('Stand side by side, all visible. IDs start left-to-right in camera coordinates (right-to-left in the selfie preview).')
+     print('R: reset identities (then recalibrate in Unity). Q: quit.')
+     try:
+-        with vision.PoseLandmarker.create_from_options(options) as detector:
++        with ExitStack() as stack:
++            detector = stack.enter_context(vision.PoseLandmarker.create_from_options(options))
++            hand_detector = None
++            if hand_model.exists():
++                hand_options = vision.HandLandmarkerOptions(
++                    base_options=python.BaseOptions(model_asset_path=str(hand_model)),
++                    running_mode=vision.RunningMode.VIDEO, num_hands=6)
++                try:
++                    hand_detector = stack.enter_context(vision.HandLandmarker.create_from_options(hand_options))
++                except (RuntimeError, ValueError) as error:
++                    print(f'Hand model unavailable; pose-only controls remain available: {error}')
++            else:
++                print('Hand model missing; pose-only controls remain available.')
++            hands = None
++            zone_detector = None
++            zone_detector_failed = False
++            next_lane = 0
++            recovery_attempt = 0
++            hd_preview = False
++
++            def detect_zone(crop):
++                nonlocal zone_detector, zone_detector_failed
++                try:
++                    if zone_detector is None:
++                        zone_options = vision.PoseLandmarkerOptions(
++                            base_options=python.BaseOptions(model_asset_path=str(args.model)),
++                            running_mode=vision.RunningMode.IMAGE, num_poses=2,
++                            min_pose_detection_confidence=.40, min_pose_presence_confidence=.45)
++                        zone_detector = stack.enter_context(vision.PoseLandmarker.create_from_options(zone_options))
++                    return zone_detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=crop)).pose_landmarks
++                except (RuntimeError, ValueError) as error:
++                    zone_detector_failed = True
++                    print(f'Role-zone pose recovery unavailable: {error}', file=sys.stderr)
++                    return []
++            last_hands = -1000
+             while True:
+                 for _ in range(32):
+                     try:
+                         data, address = sender.recvfrom(1024)
+                     except BlockingIOError:
+                         break
+-                    if address == ('127.0.0.1', args.port):
+-                        try:
+-                            command = json.loads(data)
+-                            if isinstance(command, dict) and command.get('version') == 1:
+-                                upper = command.get('upperBodyOnly')
+-                                if type(upper) is bool and upper != args.upper_body_only:
+-                                    args.upper_body_only = upper
+-                                    tracker.reset()
+-                                    print('Movement mode changed. Set neutral pose in Unity.')
+-                                if command.get('reset') is True:
+-                                    tracker.reset()
+-                        except (ValueError, UnicodeError):
+-                            pass
+-                    count = requested_count(data) if address == ('127.0.0.1', args.port) else None
+-                    if count is not None and count != args.people:
++                    if address != ('127.0.0.1', args.port):
++                        continue
++                    count = requested_count(data)
++                    if count is None:
++                        continue
++                    command = json.loads(data)
++                    hd_preview = command.get('hdPreview') is True
++                    if count != args.people:
+                         args.people = count
+                         tracker = PerformerTracker(count)
+                         print(f'Unity selected {count} people. Reassigning; set neutral pose in Unity.')
++                    setup = command.get('roleSetup')
++                    setup = setup if count == 3 and isinstance(setup, str) and len(setup) <= 40 else ''
++                    tracker.use_setup(setup)
++                    sensitivity = command.get('recalibrationSensitivity')
++                    if type(sensitivity) in (int, float) and 0 <= sensitivity <= 1:
++                        tracker.recalibration_sensitivity = sensitivity
++                    upper = command.get('upperBodyOnly')
++                    if type(upper) is bool and upper != args.upper_body_only:
++                        args.upper_body_only = upper
++                        tracker.reset()
++                    if command.get('reset') is True and not setup:
++                        tracker.reset()
+                 ok, frame = camera.read()
+                 if not ok:
+                     raise RuntimeError('Camera stopped delivering frames.')
+                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                 timestamp = max(previous_timestamp + 1, time.monotonic_ns() // 1_000_000)
+                 previous_timestamp = timestamp
+-                result = detector.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), timestamp)
++                image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
++                result = detector.detect_for_video(image, timestamp)
++                if hand_detector and timestamp - last_hands >= 60:
++                    hands = hand_detector.detect_for_video(image, timestamp)
++                    last_hands = timestamp
++                poses = list(result.pose_landmarks)
+                 observations = []
+-                for landmarks in result.pose_landmarks:
++                for landmarks in poses:
+                     center, values, confidence = extract_features(landmarks, args.upper_body_only)
+                     if confidence[4] >= .5:
+                         observations.append((center, values, confidence, landmarks))
+-                assignments = tracker.assign([o[0] for o in observations])
++                recovered = 0
++                recovery_budget = min(2, 3 - len(observations)) if tracker.setup else 0
++                for _ in range(recovery_budget):
++                    if zone_detector_failed:
++                        break
++                    padding = .05 if recovery_attempt % 2 else .13
++                    recovery_attempt += 1
++                    extra, next_lane = recover_lane_pose(rgb, observations, args.upper_body_only, detect_zone, next_lane, padding)
++                    if extra is not None:
++                        # A weak full-frame estimate of this same person must not compete for their hands.
++                        usable_ids = {id(o[3]) for o in observations}
++                        poses = [p for p in poses if id(p) in usable_ids
++                                 or math.dist(extract_features(p, args.upper_body_only)[0], extra[0]) > .12]
++                        poses.append(extra[3])
++                        observations.append(extra)
++                        recovered += 1
++                centers = [o[0] for o in observations]
++                assignments = tracker.assign(centers)
+                 h, w = frame.shape[:2]
+                 people = [dict(slot=slot, values=observations[i][1], confidence=observations[i][2],
+                                mouth=hand_to_mouth(observations[i][3], w / h))
+                           for slot, i in assignments.items()]
+                 packet = {'version': 1, 'performerCount': args.people,
+-                          'upperBodyOnly': args.upper_body_only, 'people': people, 'session': args.session}
++                          'upperBodyOnly': args.upper_body_only, 'people': people, 'session': args.session,
++                          'detectedPeople': len(result.pose_landmarks)}
++                if tracker.setup:
++                    zone_presence = 0
++                    for pose in poses:
++                        x = (pose[11].x + pose[12].x) / 2 if args.upper_body_only else (pose[23].x + pose[24].x) / 2
++                        if 0 <= x <= 1:
++                            zone_presence |= 1 << min(2, int(x * 3))
++                    packet.update(roleSetup=tracker.setup, rolesAssigned=tracker.registered, rolePresenceMask=zone_presence,
++                                  roleLaneMask=tracker.lane_mask, roleConflictMask=tracker.lane_conflict_mask,
++                                  usablePeople=len(observations), recoveredPeople=recovered,
++                                  roleRevision=tracker.role_revision)
++                matched = []
++                if hand_detector:
++                    packet['handProtocol'] = 1
++                    indices = {id(pose): i for i, pose in enumerate(poses)}
++                    pose_slots = {slot: indices[id(observations[index][3])] for slot, index in assignments.items()}
++                    if hands is not None and timestamp - last_hands <= 100:
++                        matched = associate(poses, pose_slots, hands.hand_landmarks, hands.hand_world_landmarks, w / h)
++                    for person in people:
++                        slot = person['slot']
++                        pose = poses[pose_slots[slot]]
++                        person['headRoll'] = head_roll(pose, w / h)
++                        person['wristImageY'] = [pose[i].y if math.isfinite(pose[i].y) else -1.
++                                                for i in (15, 16)]
++                        owned = [(metrics, hand) for owner, metrics, hand in matched if owner == slot]
++                        person['hands'] = [metrics for metrics, _ in owned]
++                        hand_points = {metrics['side']: hand for metrics, hand in owned}
++                        person['trunkHeights'] = trunk_heights(poses[pose_slots[slot]], hand_points, w / h)
++                        person['noseHolds'] = nose_holds(poses[pose_slots[slot]], hand_points, w / h)
+                 sender.sendto(json.dumps(packet, allow_nan=False).encode(), ('127.0.0.1', args.port))
+                 # Draw every detection, even while waiting for the full group or
+                 # rejecting an ambiguous identity. Only assigned bodies drive Unity.
+                 slots = {id(observations[i][3]): slot for slot, i in assignments.items()}
++                frame = cv2.flip(frame, 1)
++                def preview_point(landmark):
++                    return (w - 1 - min(w - 1, max(0, int(landmark.x * w))),
++                            min(h - 1, max(0, int(landmark.y * h))))
+                 thickness = max(2, round(max(w / 320, h / 240) * 2))
+                 radius = max(3, round(thickness * 1.5))
+-                for landmarks in result.pose_landmarks:
++                for landmarks in poses:
+                     slot = slots.get(id(landmarks))
+                     color = colors[slot - 1] if slot is not None else (180, 180, 180)
+                     points = {}
+@@ -283,8 +477,7 @@
+                         if (min(landmark.visibility, landmark.presence) >= .5
+                                 and math.isfinite(landmark.x) and math.isfinite(landmark.y)
+                                 and 0 <= landmark.x <= 1 and 0 <= landmark.y <= 1):
+-                            points[index] = (min(w - 1, int(landmark.x * w)),
+-                                             min(h - 1, int(landmark.y * h)))
++                            points[index] = preview_point(landmark)
+                     for a, b in edges:
+                         if a in points and b in points:
+                             cv2.line(frame, points[a], points[b], (20, 20, 20), thickness + 2, cv2.LINE_AA)
+@@ -300,23 +493,39 @@
+                                     (20, 20, 20), thickness + 2, cv2.LINE_AA)
+                         cv2.putText(frame, label, anchor, cv2.FONT_HERSHEY_SIMPLEX, font_scale,
+                                     color, thickness, cv2.LINE_AA)
++                if tracker.setup and tracker.registered < tracker.count:
++                    for index, (x, y) in enumerate(centers):
++                        if index not in assignments.values():
++                            cv2.circle(frame, (w - 1 - int(x * w), int(y * h)),
++                                       max(9, radius * 4), (255, 255, 255), 2, cv2.LINE_AA)
++                for slot, _, hand in matched:
++                    points = [preview_point(point) for point in hand]
++                    color = colors[slot - 1]
++                    for a, b in HAND_EDGES:
++                        cv2.line(frame, points[a], points[b], color, thickness, cv2.LINE_AA)
++                    for point in points:
++                        cv2.circle(frame, point, radius, color, -1, cv2.LINE_AA)
+                 message = f'{len(assignments)}/{args.people} assigned' if args.no_window else f'{len(assignments)}/{args.people} assigned | R: reassign | Q: quit'
+-                if tracker.positions is None:
++                if tracker.setup:
++                    message = (f'Detected {len(result.pose_landmarks)} | Usable {len(observations)}'
++                               f' | Roles live {len(assignments)}' + (' | Zone +1' if recovered else ''))
++                elif tracker.positions is None:
+                     message = f'Waiting for {args.people} visible people' if args.no_window else f'Stand side by side: waiting for {args.people} visible people | Q: quit'
+                 cv2.putText(frame, message, (12, 26), cv2.FONT_HERSHEY_SIMPLEX, .55, (255, 255, 255), 2)
+                 now = time.monotonic()
+                 if now - last_preview >= .1:
+-                    jpeg = encode_preview(frame, cv2)
++                    jpeg = encode_preview(frame, cv2, hd_preview)
+                     if jpeg is not None:
+                         try:
+-                            sender.sendto(jpeg, ('127.0.0.1', args.port + 2))
++                            for datagram in (preview_datagrams(jpeg, timestamp) if hd_preview else (jpeg,)):
++                                sender.sendto(datagram, ('127.0.0.1', args.port + 2))
+                         except OSError as error:
+                             # A dropped preview must not stop performer tracking.
+                             if error.errno not in (errno.EMSGSIZE, errno.EAGAIN, errno.EWOULDBLOCK, errno.ENOBUFS):
+                                 raise
+                     last_preview = now
+                 if not args.no_window:
+-                    cv2.imshow('DigiPhant tracking (unmirrored)', frame)
++                    cv2.imshow('DigiPhant tracking (selfie)', frame)
+                 key = (cv2.waitKey(1) & 0xff) if not args.no_window else -1
+                 if key == ord('q'):
+                     break
+--- /dev/null
++++ b/Tracking/hand_controls.py
+@@ -0,0 +1,154 @@
++"""Normalized hand and head measurements for the Sojuphant UDP extension."""
++import math
++
++
++def quality(points, *indices):
++    return min(min(points[i].visibility, points[i].presence) for i in indices)
++
++
++def xy(points, i, aspect):
++    p = points[i]
++    return p.x * aspect, p.y
++
++
++def head_roll(pose, aspect):
++    # On the unmirrored frame the performer's left eye is on image right.
++    # A leftward tilt lowers that eye. Unity's negative yaw turns left.
++    best = [0., 0.]
++    for left, right in ((2, 5), (7, 8)):
++        lx, ly = xy(pose, left, aspect)
++        rx, ry = xy(pose, right, aspect)
++        score = quality(pose, left, right)
++        if lx - rx > .025 and score > best[1] and all(math.isfinite(v) for v in (lx, ly, rx, ry, score)):
++            best = [-math.degrees(math.atan2(ly - ry, lx - rx)), score]
++    return best
++
++
++def extension(points, chain):
++    coordinates = [(points[i].x, points[i].y, points[i].z) for i in chain]
++    length = sum(math.dist(a, b) for a, b in zip(coordinates, coordinates[1:]))
++    return math.dist(coordinates[0], coordinates[-1]) / length if length > 1e-6 else 0.
++
++
++FINGERS = ((1, 2, 3, 4), (5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20))
++HAND_EDGES = [(a, b) for chain in FINGERS for a, b in zip(chain, chain[1:])] + [
++    (0, 1), (0, 5), (5, 9), (9, 13), (13, 17), (17, 0)]
++
++
++def associate(poses, assignments, image_hands, world_hands, aspect):
++    """Use anatomical pose wrists. Reject distant or ambiguous matches on either side."""
++    wrists = []
++    for index, pose in enumerate(poses):
++        shoulder = math.dist(xy(pose, 11, aspect), xy(pose, 12, aspect))
++        if quality(pose, 11, 12) < .5 or not math.isfinite(shoulder) or shoulder < .04:
++            continue
++        for side, wrist in ((1, 15), (2, 16)):
++            if quality(pose, wrist) >= .5:
++                wrists.append((index, side, xy(pose, wrist, aspect), shoulder))
++
++    candidates = []
++    for hand_index, hand in enumerate(image_hands):
++        if any(not math.isfinite(p.x) or not math.isfinite(p.y) for p in hand):
++            continue
++        position = xy(hand, 0, aspect)
++        ranked = sorted((math.dist(position, at) / scale, k)
++                        for k, (_, _, at, scale) in enumerate(wrists))
++        if not ranked or not math.isfinite(ranked[0][0]) or ranked[0][0] > .35:
++            continue
++        if len(ranked) > 1 and ranked[1][0] - ranked[0][0] < .14:
++            continue
++        candidates.append((ranked[0][1], hand_index))
++
++    owner_by_index = {i: slot for slot, i in assignments.items()}
++    matched = []
++    for wrist_index, hand_index in candidates:
++        if sum(k == wrist_index for k, _ in candidates) != 1:
++            continue
++        index, side, _, scale = wrists[wrist_index]
++        if index not in owner_by_index or hand_index >= len(world_hands):
++            continue
++        pose = poses[index]
++        hand = image_hands[hand_index]
++        fingers = [extension(world_hands[hand_index], chain) for chain in FINGERS]
++        # A straight thumb alongside the palm is not a reverse gesture.
++        world = world_hands[hand_index]
++        def pt(i):
++            return (world[i].x, world[i].y, world[i].z)
++        palm = max(math.dist(pt(0), pt(9)), 1e-6)
++        thumb_spread = math.dist(pt(4), pt(5)) / palm
++        fingers[0] *= min(1., max(0., (thumb_spread - .20) / .45))
++        height = ((pose[11].y + pose[12].y) / 2 - hand[0].y) / scale
++        mouth = tuple((a + b) / 2 for a, b in zip(xy(pose, 9, aspect), xy(pose, 10, aspect)))
++        grip_center = tuple((a + b) / 2 for a, b in zip(xy(hand, 0, aspect), xy(hand, 9, aspect)))
++        distance = math.dist(mouth, grip_center) / scale if quality(pose, 9, 10) >= .5 else -1.
++        metrics = fingers + [height, distance]
++        if all(math.isfinite(value) for value in metrics):
++            matched.append((owner_by_index[index], dict(side=side, metrics=metrics), hand))
++    return matched
++
++
++
++def trunk_heights(pose, hands, aspect):
++    """Mouth, eyes, nose, left wrist, right wrist. Each is [height, confidence, image y]."""
++    left, right = xy(pose, 11, aspect), xy(pose, 12, aspect)
++    scale = math.dist(left, right)
++    shoulder_quality = quality(pose, 11, 12)
++    if not math.isfinite(scale) or scale < .04 or shoulder_quality < .32:
++        return []
++    center = tuple((a + b) / 2 for a, b in zip(left, right))
++    # Project onto the shoulder line's upward normal to reduce side-lean interference.
++    dx, dy = (left[0] - right[0]) / scale, (left[1] - right[1]) / scale
++    if dx < 0:
++        dx, dy = -dx, -dy
++
++    def measure(indices, hand=None):
++        points = [xy(pose, i, aspect) for i in indices]
++        confidence = min(shoulder_quality, quality(pose, *indices))
++        if confidence < .32 and hand is not None:
++            points, confidence = [xy(hand, 0, aspect)], min(shoulder_quality, .6)
++        if confidence < .32 or not all(math.isfinite(v) for p in points for v in p):
++            return [0., 0., 0.]
++        x = sum(p[0] for p in points) / len(points)
++        y = sum(p[1] for p in points) / len(points)
++        return [((x - center[0]) * dy - (y - center[1]) * dx) / scale, confidence, y]
++
++    return [v for indices, side in (((9, 10), 0), ((2, 5), 0), ((0,), 0), ((15,), 1), ((16,), 2))
++            for v in measure(indices, hands.get(side))]
++
++
++def nose_holds(pose, hands, aspect):
++    """Anatomical left/right nose distance and evidence confidence."""
++    def point(i):
++        p = xy(pose, i, aspect)
++        return p if quality(pose, i) >= .32 and all(map(math.isfinite, p)) else None
++
++    shoulders = point(11), point(12)
++    if None in shoulders or (scale := math.dist(*shoulders)) < .04:
++        return []
++    nose = point(0)
++    facial_indices = (0,)
++    if nose is None:
++        facial_indices = (2, 5, 9, 10)
++        face = [point(i) for i in facial_indices]
++        if all(p is not None for p in face):
++            eyes = tuple((a + b) / 2 for a, b in zip(*face[:2]))
++            mouth = tuple((a + b) / 2 for a, b in zip(*face[2:]))
++            nose = tuple(a + (b - a) * .55 for a, b in zip(eyes, mouth))
++    if nose is None:
++        return []
++    face_quality = quality(pose, 11, 12, *facial_indices)
++    result = []
++    for side, wrist in ((1, 15), (2, 16)):
++        hold = point(wrist)
++        distance = math.dist(nose, hold) / scale if hold is not None else -1.
++        confidence = min(face_quality, quality(pose, wrist)) if hold is not None else 0.
++        fingertips = hands.get(side)
++        if fingertips is not None:
++            thumb, index = xy(fingertips, 4, aspect), xy(fingertips, 8, aspect)
++            if math.dist(thumb, index) <= .22 * scale:
++                midpoint = tuple((a + b) / 2 for a, b in zip(thumb, index))
++                tip_distance = math.dist(nose, midpoint) / scale
++                if distance < 0 or tip_distance < distance:
++                    distance, confidence = tip_distance, face_quality
++        result.append(dict(distance=distance, confidence=confidence))
++    return result
+--- /dev/null
++++ b/Tracking/test_hand_controls.py
+@@ -0,0 +1,185 @@
++from types import SimpleNamespace as Point
++import unittest
++
++from hand_controls import associate, extension, head_roll, trunk_heights, nose_holds
++
++
++def points(n=33):
++    return [Point(x=.5, y=.5, z=0., visibility=1., presence=1.) for _ in range(n)]
++
++
++class HandControlsTests(unittest.TestCase):
++    def test_roll_uses_anatomical_direction_with_unmirrored_input(self):
++        pose = points()
++        pose[2].x, pose[5].x = .55, .45
++        pose[2].y, pose[5].y = .54, .50
++        self.assertLess(head_roll(pose, 1.5)[0], 0)
++        pose[2].y, pose[5].y = .50, .54
++        self.assertGreater(head_roll(pose, 1.5)[0], 0)
++        pose[2].y = .54
++        self.assertEqual(head_roll(pose, 1.5)[0], 0)
++
++    def test_continuous_extension(self):
++        hand = points(21)
++        for i in range(5, 9):
++            hand[i].x = float(i)
++        self.assertEqual(extension(hand, (5, 6, 7, 8)), 1)
++        hand[8].x = 6
++        self.assertGreater(extension(hand, (5, 6, 7, 8)), 0)
++        self.assertLess(extension(hand, (5, 6, 7, 8)), 1)
++        hand[8].x = 5
++        self.assertEqual(extension(hand, (5, 6, 7, 8)), 0)
++
++    def test_both_hands_and_reject_ambiguous_other_performer(self):
++        pose, other = points(), points()
++        for p in (pose, other):
++            p[11].x, p[12].x = .4, .6
++        pose[15].x, pose[16].x = .65, .35
++        other[15].x, other[16].x = .9, .85
++        hands = [points(21), points(21)]
++        hands[0][0].x, hands[1][0].x = .65, .35
++        self.assertEqual([(owner, hand['side']) for owner, hand, _ in
++                          associate([pose, other], {3: 0}, hands, hands, 1)], [(3, 1), (3, 2)])
++        other[15].x = .651
++        self.assertEqual([hand['side'] for _, hand, _ in
++                          associate([pose, other], {3: 0, 1: 1}, hands, hands, 1)], [2])
++
++    def test_nose_hold_either_side_without_fingers_and_hidden_nose(self):
++        pose = points()
++        pose[11].x, pose[12].x = .35, .65
++        pose[0].y = .30
++        pose[15].x, pose[15].y = .51, .32
++        pose[16].x, pose[16].y = .73, .62
++        left, right = nose_holds(pose, {}, 1)
++        self.assertLess(left['distance'], .55)
++        self.assertGreater(right['distance'], .75)
++        pose[0].visibility = .1
++        for i, x, y in ((2, .47, .24), (5, .53, .24), (9, .48, .35), (10, .52, .35)):
++            pose[i].x, pose[i].y = x, y
++        pose[15], pose[16] = pose[16], pose[15]
++        self.assertLess(nose_holds(pose, {}, 1)[1]['distance'], .55)
++
++    def test_trunk_height_has_independent_channels_and_cancels_body_translation(self):
++        pose = points()
++        pose[11].x, pose[12].x = .65, .35
++        pose[0].visibility = 0
++        pose[9].y = pose[10].y = .36
++        pose[15].y = .36
++        neutral = trunk_heights(pose, {}, 1)
++        self.assertEqual(neutral[7], 0)
++        for point in pose:
++            point.y -= .04
++        self.assertAlmostEqual(trunk_heights(pose, {}, 1)[0], neutral[0])
++        pose[9].y -= .01
++        pose[10].y -= .01
++        pose[15].y += .012
++        shifted = trunk_heights(pose, {}, 1)
++        self.assertAlmostEqual(shifted[0] - neutral[0], .01 / .3)
++        self.assertAlmostEqual(shifted[9] - neutral[9], -.012 / .3)
++        pose[9].visibility = 0
++        self.assertEqual(trunk_heights(pose, {}, 1)[1], 0)
++        self.assertGreater(trunk_heights(pose, {}, 1)[10], .5)
++
++
++    def test_three_roles_require_one_person_in_each_position_zone(self):
++        from bridge import PerformerTracker
++
++        tracker = PerformerTracker(3)
++        tracker.use_setup('setup-one')
++        self.assertEqual(tracker.assign([(.12, .5), (.25, .5), (.8, .5)]), {3: 2})
++        self.assertEqual(tracker.lane_mask, 4)
++        self.assertEqual(tracker.assign([(.2, .5), (.50, .5), (.8, .5), (.9, .5)]), {1: 0, 2: 1})
++        self.assertEqual(tracker.lane_mask, 3)
++        self.assertEqual(tracker.assign([(.8, .5), (.2, .5), (.50, .5)]), {1: 1, 2: 2, 3: 0})
++        self.assertEqual(tracker.lane_mask, 7)
++        self.assertEqual(tracker.assign([(.51, .5), (.79, .5)]), {2: 0, 3: 1})
++        self.assertEqual(tracker.registered, 3)
++        tracker.use_setup('setup-two')
++        self.assertEqual(tracker.registered, 0)
++        tracker.use_setup('')
++        self.assertEqual(tracker.assign([(.15, .5), (.20, .5), (.4, .5)]), {1: 0, 2: 1, 3: 2})
++
++    def test_group_latches_only_after_one_complete_frame_and_keeps_live_packets(self):
++        from bridge import PerformerTracker
++        tracker = PerformerTracker(3)
++        tracker.use_setup('group')
++        self.assertEqual(tracker.assign([(.2, .5), (.5, .5)], 1), {1: 0, 2: 1})
++        self.assertEqual(tracker.assign([(.2, .5), (.8, .5)], 1.15), {1: 0, 3: 1})
++        self.assertEqual(tracker.registered, 2)
++        self.assertEqual(tracker.assign([(.2, .5), (.5, .5), (.8, .5)], 1.2), {1: 0, 2: 1, 3: 2})
++        self.assertEqual(tracker.registered, 3)
++        self.assertEqual(tracker.assign([(.2, .5), (.8, .5)], 1.3), {1: 0, 3: 1})
++        self.assertEqual(tracker.lane_mask, 7)
++        self.assertEqual(tracker.assign([(.2, .5), (.8, .5)], 1.5), {1: 0, 3: 1})
++        self.assertEqual(tracker.lane_mask, 5)
++        self.assertEqual(tracker.registered, 3)
++
++    def test_three_roles_keep_unambiguous_player_live(self):
++        from bridge import PerformerTracker
++        tracker = PerformerTracker(3)
++        tracker.use_setup('group')
++        tracker.assign([(.32, .5), (.34, .5), (.8, .5)], 1)
++        self.assertEqual(tracker.assign([(.28, .5), (.31, .5), (.8, .5)], 1.1), {3: 2})
++
++    def test_three_roles_follow_zones_after_initial_setup(self):
++        from bridge import PerformerTracker
++        tracker = PerformerTracker(3)
++        tracker.use_setup('group')
++        tracker.assign([(.30, .5), (.55, .5), (.8, .5)], 1)
++        self.assertEqual(tracker.role_revision, 0)
++        # The former Navigator now stands in the Trunk zone.
++        self.assertEqual(tracker.assign([(.39, .5), (.8, .5)], 1.1), {2: 0, 3: 1})
++        self.assertEqual(tracker.role_revision, 1)
++        self.assertEqual(tracker.assign([(.39, .5), (.5, .5), (.8, .5)], 1.2), {3: 2})
++        tracker.assign([(.39, .5), (.8, .5)], 1.3)
++        self.assertEqual(tracker.role_revision, 1, "A brief overlap should not force recalibration")
++        for now in (1.4, 1.6, 1.8, 2.0):
++            tracker.assign([(.39, .5), (.5, .5), (.8, .5)], now)
++        tracker.assign([(.39, .5), (.8, .5)], 2.1)
++        self.assertEqual(tracker.role_revision, 2)
++
++    def test_recalibration_sensitivity_changes_reentry_delay(self):
++        from bridge import PerformerTracker
++        for sensitivity, revisions in ((0, 0), (1, 1)):
++            tracker = PerformerTracker(3)
++            tracker.recalibration_sensitivity = sensitivity
++            tracker.use_setup('group')
++            centers = [(.18, .5), (.5, .5), (.83, .5)]
++            tracker.assign(centers, 1)
++            tracker.assign(centers[1:], 1.4)
++            tracker.assign(centers, 2)
++            self.assertEqual(tracker.role_revision, revisions)
++
++    def test_hd_preview_datagrams_preserve_resolution_and_udp_limit(self):
++        import cv2
++        import numpy as np
++        import struct
++        from bridge import encode_preview, preview_datagrams
++        pixels = np.random.default_rng(17).integers(0, 256, (480, 640, 3), dtype=np.uint8)
++        # Use a textured, compressible image representative of a live preview.
++        pixels = cv2.GaussianBlur(pixels, (7, 7), 2)
++        jpeg = encode_preview(pixels, cv2, hd=True)
++        chunks = list(preview_datagrams(jpeg, 99))
++        self.assertGreater(len(chunks), 1)
++        self.assertTrue(all(len(chunk) <= 8000 for chunk in chunks))
++        self.assertEqual(struct.unpack('!4sIHH', chunks[0][:12]), (b'SJP1', 99, 0, len(chunks)))
++        decoded = cv2.imdecode(np.frombuffer(b''.join(chunk[12:] for chunk in chunks), np.uint8), cv2.IMREAD_COLOR)
++        self.assertEqual(decoded.shape[:2], (480, 640))
++
++    def test_zone_recovery_maps_landmarks_to_full_camera_and_rejects_neighbors(self):
++        import numpy as np
++        from bridge import recover_lane_pose
++
++        frame = np.zeros((120, 300, 3), dtype=np.uint8)
++        observations = [((.15, .45), None, None, None), ((.85, .45), None, None, None)]
++        candidate = points()
++        candidate[11].x, candidate[12].x = .4, .6
++        for point in candidate:
++            point.z = .1
++        extra, lane = recover_lane_pose(frame, observations, True, lambda _: [candidate], 0)
++        self.assertEqual(lane, 2)
++        self.assertAlmostEqual(extra[0][0], .5, places=2)
++        self.assertAlmostEqual(extra[3][0].z, .055, places=2)
++        self.assertEqual(candidate[0].z, .1)
++        candidate[11].x = candidate[12].x = .01
++        self.assertIsNone(recover_lane_pose(frame, observations, True, lambda _: [candidate], 0)[0])
