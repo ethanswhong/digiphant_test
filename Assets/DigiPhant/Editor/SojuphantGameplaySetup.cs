@@ -14,6 +14,27 @@ namespace DigiPhant.Editor
         const string Folder = "Assets/DigiPhant/Gameplay";
         const string RootName = "Sojuphant Gameplay";
 
+        [MenuItem("DigiPhant/Update Drinking Well Prefabs")]
+        public static void UpdateWellPrefabs()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) throw new InvalidOperationException("Exit Play mode first.");
+            foreach (string name in new[] { "Soju", "Makgeolli", "Maekju" })
+            {
+                string path = Folder + "/" + name + " Station.prefab";
+                var prefab = PrefabUtility.LoadPrefabContents(path);
+                try
+                {
+                    var station = prefab.GetComponent<SojuphantStation>();
+                    station.EnsureWellBarrier();
+                    var material = FestivalLiquidMaterial(name);
+                    if (material) station.liquid.GetComponent<Renderer>().sharedMaterial = material;
+                    if (!PrefabUtility.SaveAsPrefabAsset(prefab, path)) throw new IOException("Could not update " + path);
+                }
+                finally { PrefabUtility.UnloadPrefabContents(prefab); }
+            }
+            AssetDatabase.SaveAssets();
+        }
+
         [MenuItem("DigiPhant/Install Sojuphant Gameplay in Reference Scene")]
         public static void Install()
         {
@@ -23,6 +44,7 @@ namespace DigiPhant.Editor
                 throw new InvalidOperationException("Gameplay is already installed in the reference scene.");
             var course = scene.GetRootGameObjects().Single(root => root.name == SavannahCourseGenerator.RootName);
             var controller = Object.FindAnyObjectByType<DigiPhantController>();
+            controller.simplifiedTeamControls = true;
             Directory.CreateDirectory(Folder);
             AssetDatabase.Refresh();
 
@@ -100,7 +122,8 @@ namespace DigiPhant.Editor
             station.accent = accent;
             station.stationId = name.ToLowerInvariant();
             var color = Material(name + " accent", accent);
-            var drink = Material(name + " liquid", liquidColor, .63f);
+            var drink = FestivalLiquidMaterial(name);
+            if (!drink) drink = Material(name + " liquid", liquidColor, .63f);
             var bottle = Material(name + " bottle", bottleColor);
             Part(root.transform, "Basin base", PrimitiveType.Cylinder, new Vector3(0, .20f, 0), new Vector3(2.75f, .19f, 2.75f), tiles);
             Part(root.transform, "Trim band", PrimitiveType.Cylinder, new Vector3(0, .245f, 0), new Vector3(2.82f, .065f, 2.82f), color);
@@ -133,11 +156,19 @@ namespace DigiPhant.Editor
             Part(station.sign, "Board accent", PrimitiveType.Cube, new Vector3(0, -.25f, -.053f), new Vector3(2.35f, .05f, .012f), color);
             station.signText = Label(station.sign, "English and Korean",
                 name.ToUpperInvariant() + "  " + korean, new Vector3(0, .04f, -.056f), .063f);
+            station.EnsureWellBarrier();
             string path = Folder + "/" + name + " Station.prefab";
             var prefab = PrefabUtility.SaveAsPrefabAsset(root, path);
             Object.DestroyImmediate(root);
             if (!prefab) throw new IOException("Could not save " + path);
             return prefab;
+        }
+
+        static Material FestivalLiquidMaterial(string station)
+        {
+            string material = station == "Soju" ? "Aqua soju fountain"
+                : station == "Makgeolli" ? "Ivory makgeolli fountain" : "Amber beer fountain";
+            return AssetDatabase.LoadAssetAtPath<Material>("Assets/DigiPhant/Art/Festival/Materials/" + material + ".mat");
         }
 
         static TextMesh Label(Transform parent, string name, string text, Vector3 position, float size)

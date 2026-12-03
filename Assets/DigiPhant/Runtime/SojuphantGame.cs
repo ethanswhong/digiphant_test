@@ -25,6 +25,9 @@ namespace DigiPhant
         public float Tipsiness => debugTipsiness >= 0 ? debugTipsiness : Drinks / (float)Mathf.Max(1, TotalStations);
         public SojuphantStation Nearby { get; private set; }
         public bool TrunkReady { get; private set; }
+        public bool AutomaticSip => controller && controller.simplifiedTeamControls;
+        public bool SipInProgress => poseAction == PoseAction.Sip;
+        public bool StumbleInProgress => poseAction == PoseAction.Stumble;
         public bool IsSettled => locomotion && Mathf.Abs(locomotion.CurrentSpeed) <= maximumSipSpeed;
         public string Feedback { get; private set; }
         public float FeedbackRemaining => feedbackUntil - clock;
@@ -40,6 +43,9 @@ namespace DigiPhant
         RunLog log;
         readonly Dictionary<SojuphantStation, float> firstApproaches = new Dictionary<SojuphantStation, float>();
         bool initialLocomotion;
+        enum PoseAction { None, Sip, Stumble }
+        PoseAction poseAction;
+        float poseUntil;
 
         [Serializable] class RunEvent
         {
@@ -67,7 +73,13 @@ namespace DigiPhant
             controller.SetGameDrinkFeedback(true);
             roles.DrinkRequested += OnDrink;
             performance = new SojuphantPerformance(locomotion, controller);
-            foreach (var station in stations) station.ConfigureFont(SojuphantTypography.Display);
+            foreach (var station in stations)
+            {
+                station.ConfigureFont(SojuphantTypography.Display);
+                if (!AutomaticSip) continue;
+                station.EnsureWellBarrier();
+                station.EnableServingEffects();
+            }
             audioSource = gameObject.AddComponent<AudioSource>();
             audioSource.playOnAwake = false;
             cheers = MakeCheers();
@@ -80,6 +92,8 @@ namespace DigiPhant
             startedAt = -1;
             Drinks = 0;
             Finished = TrunkReady = false;
+            poseAction = PoseAction.None;
+            poseUntil = 0;
             Nearby = null;
             lowerUntil = feedbackUntil = -1;
             debugTipsiness = -1;
@@ -98,7 +112,8 @@ namespace DigiPhant
             float now = Time.realtimeSinceStartup;
             if (!Finished)
                 Tick(now, locomotion.travelRoot.position, roles.TrunkActive, roles.TrunkPosition);
-            performance.Update(now, Tipsiness);
+            performance.Update(now);
+            if (!Finished) UpdatePoseAction(now);
         }
 
         internal void Tick(float now, Vector3 position, bool trunkActive, float trunkPosition)
@@ -140,7 +155,7 @@ namespace DigiPhant
 
             if (Nearby && !Nearby.Consumed && trunkActive && trunkPosition <= loweredThreshold)
                 lowerUntil = clock + trunkGrace;
-            TrunkReady = Nearby && !Nearby.Consumed && clock <= lowerUntil;
+            TrunkReady = Nearby && !Nearby.Consumed && (AutomaticSip || clock <= lowerUntil);
             foreach (var station in stations)
                 station.SetVisualState(station == Nearby, station == Nearby && TrunkReady);
         }
@@ -188,16 +203,16 @@ namespace DigiPhant
 
         internal bool AttemptDrink(float speed)
         {
-            if (Finished) return false;
+            if (Finished || poseAction != PoseAction.None) return false;
             string reason = !Nearby ? "outside_station" : Nearby.Consumed ? "already_consumed"
-                : speed > maximumSipSpeed ? "moving_too_fast" : !TrunkReady ? "lower_trunk" : null;
+                : !AutomaticSip && speed > maximumSipSpeed ? "moving_too_fast" : !TrunkReady ? "lower_trunk" : null;
             if (reason != null)
             {
                 AddEvent("drink_failed", Nearby, reason);
-                Feedback = reason == "outside_station" ? "Move near a drinking station"
+                Feedback = reason == "outside_station" ? "Go to a drinking well to sip"
                     : reason == "already_consumed" ? "Already served"
                     : reason == "moving_too_fast" ? "Slow down to take a sip" : "Lower the trunk first";
-                feedbackUntil = clock + 1.3f;
+                feedbackUntil = clock + (reason == "outside_station" ? 2.5f : 1.3f);
                 return false;
             }
 
@@ -207,6 +222,17 @@ namespace DigiPhant
             log.completedStationIds.Add(Nearby.stationId);
             firstApproaches.TryGetValue(Nearby, out float entered);
             AddEvent("drink_success", Nearby, stationSeconds: Mathf.Max(0, Elapsed - entered));
+            if (AutomaticSip && performance != null)
+            {
+                Vector3 target = Nearby.SipPointFor(locomotion.travelRoot.position);
+                roles.StopNavigation();
+                locomotion.StopAnimation();
+                controller.SetGamePoseLocked(true);
+                performance.BeginSip(clock, target);
+                Nearby.BeginDrain(target);
+                poseAction = PoseAction.Sip;
+                poseUntil = clock + SojuphantPerformance.SipSeconds;
+            }
             Feedback = CheersMessage;
             feedbackUntil = clock + 1.2f;
             if (controller) controller.PlayAcceptedDrink();
@@ -214,6 +240,24 @@ namespace DigiPhant
             TrunkReady = false;
             lowerUntil = -1;
             return true;
+        }
+
+        void UpdatePoseAction(float now)
+        {
+            if (poseAction == PoseAction.None || now < poseUntil) return;
+            if (poseAction == PoseAction.Sip && Drinks == 3)
+            {
+                performance.BeginStumble(now);
+                poseAction = PoseAction.Stumble;
+                poseUntil = now + SojuphantPerformance.StumbleSeconds;
+                Feedback = "A little tipsy!";
+                feedbackUntil = now + SojuphantPerformance.StumbleSeconds;
+                AddEvent("third_drink_stumble");
+                return;
+            }
+            performance.ResetPose();
+            controller.SetGamePoseLocked(false);
+            poseAction = PoseAction.None;
         }
 
         internal bool CrossesFinish(Vector3 previous, Vector3 current)
@@ -233,6 +277,7 @@ namespace DigiPhant
             BeginTimer();
             Finished = true;
             TrunkReady = false;
+            poseAction = PoseAction.None;
             Nearby = null;
             log.finishedUtc = DateTime.UtcNow.ToString("O");
             AddEvent("finish");
@@ -251,7 +296,7 @@ namespace DigiPhant
         {
             if (log == null || !locomotion) return;
             if (!Finished) { clock = Time.realtimeSinceStartup; ExportRun("restarted"); }
-            performance?.ResetPose();
+            performance?.ResetRun();
             controller.SetGamePoseLocked(false);
             locomotion.enableLocomotion = initialLocomotion;
             roles.ResetGameplayInputs();

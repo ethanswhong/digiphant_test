@@ -13415,6 +13415,7 @@ MonoBehaviour:
   showControls: 1
   showCameraPreview: 1
   enableSojuphant: 1
+  simplifiedTeamControls: 1
   gestures:
     rollDeadZone: 4
     fullRoll: 25

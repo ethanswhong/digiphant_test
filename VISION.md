@@ -132,38 +132,37 @@ of a vision-only merge when the destination has its own game rules.
   that a role received usable input.
 - **Coordinates.** Inference and geometry use unmirrored coordinates. Python
   mirrors the annotated preview once. The on-screen Three Player order is
-  **left P3 Drinker, center P2 Trunk, right P1 Navigator**. Keep that order
+  **left P3 Drinker, center P2 Steerer, right P1 Navigator**. Keep that order
   in a replacement HUD, and do not mirror the Unity texture a second time.
 - **Modes.** Manual uses UI inputs only. Solo Camera sends one tracked
   person to the selected role. Hybrid uses one camera role with two manual
   roles. Three Player assigns roles by lane, suspends a contested lane,
   and locks group setup after the first frame with three usable occupants.
   Legacy keeps the original pose-only DigiPhant mapping.
-- **Navigator.** The default input is shoulder- or torso-relative wrist
-  height compared with a calibrated neutral. The active wrist is fixed
-  during calibration. Height above neutral drives forward travel and height
-  below drives slower reverse. Head roll drives steering independently.
-  In Three Player a short dropout can bridge the last valid command, which
-  decays to zero over 0.20 seconds. Long wrist loss requires returning that
-  wrist to neutral. Experimental finger travel is optional.
-- **Trunk.** Holding the nose with either hand enables the role. The
-  opposite arm is optional. Mouth, eyes, nose and the calibrated
-  nose-holding wrist give confidence-weighted vertical displacement relative
-  to the shoulder line. Separate upward/downward gains and a dead zone
-  map small movements to the trunk. Brief occlusion is tolerated and release
-  eases the trunk to neutral.
+- **Navigator.** Either confident wrist above the shoulder line commands a
+  forward walk as long as it stays there. Lowering it stops travel. A brief
+  tracking gap eases the previous command, and wrist neutral calibration
+  is unnecessary.
+- **Steerer.** Uses neutral-relative left and right head roll for turning.
+  The serialized role is still `SojuphantRole.Trunk`, so existing role
+  bindings keep their index. Set `DigiPhantController.simplifiedTeamControls`
+  on the controller to enable the current team scheme. In the reference
+  scenes `SojuphantGame` handles the trunk animation when it accepts a
+  drink event within reach of an unserved well.
 - **Drinker.** A hand approaches the mouth with a loose grip, or enters directly
   within 0.25 shoulder widths and holds for about 0.18 seconds. The direct
   path can accept an open hand. A cooldown and rearm state prevent
   repeated events from held gestures or brief occlusion. No drink event
   is synthesized from missing frames.
-- **Calibration and diagnostics.** Group setup waits for three usable roles,
-  then shows a five-second countdown. Reassignment or a detected occupant
+- **Calibration and diagnostics.** Group setup waits for three usable roles.
+  Only Steerer contributes neutral head-roll samples to the five-second
+  countdown. Reassignment or a detected occupant
   change can invalidate the neutral. `recalibrationSensitivity` and
   `recalibrateOnRoleChange` live on the controller. Role input thresholds
   are on [`SojuphantGestureSettings.cs`](Assets/DigiPhant/Runtime/SojuphantGestureSettings.cs).
-  **Live pose debug** shows raw Y, normalized controls, active hand,
-  confidence, trunk landmark deltas and drink state. During capture,
+  **Live pose debug** shows each wrist's shoulder-relative height,
+  the forward command and movement block reason, head roll and steering
+  output, and mouth distance and drink state. During capture,
   **MATCH THE POSE** and **PLAYER MISSING** distinguish two common setup
   failures in the reference preview.
 
@@ -203,7 +202,7 @@ when that role uses calibration.
   Savannah validators if shipping the reference scene/course.
 - Python regression suite:
   `DigiPhantStarter/Tracking/.venv/bin/python -m unittest discover -s DigiPhantStarter/Tracking -p 'test*.py'`.
-- Smoke test **Manual → Solo Navigator → Solo Trunk → Hybrid Drinker →
+- Smoke test **Manual → Solo Navigator → Solo Steerer → Hybrid Drinker →
   Three Player**. Verify loss and reacquisition, role overlap, auto-countdown,
   correct left/right orientation, one drink announcement, and a short
   recording. Synthetic tests cover the transport and routing. The merged

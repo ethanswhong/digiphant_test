@@ -68,6 +68,7 @@ namespace DigiPhant
         public bool showControls = true;
         public bool showCameraPreview = true;
         public bool enableSojuphant;
+        public bool simplifiedTeamControls;
         public SojuphantGestureSettings gestures = new SojuphantGestureSettings();
         public string Status { get; private set; } = "Test sliders ready";
         public int ReceivedFrames { get; private set; }
@@ -118,6 +119,8 @@ namespace DigiPhant
         bool calibrationHandProtocol;
         const float GroupCountdownSeconds = 5;
         bool SelectingRoles => roles && roles.Mode == SojuphantMode.ThreePlayer && inputMode == InputMode.Camera;
+        internal string RoleDisplayName(SojuphantRole role) => simplifiedTeamControls && role == SojuphantRole.Trunk
+            ? "Steerer" : role.ToString();
 
         [Serializable] class PoseRequest
         {
@@ -613,8 +616,9 @@ namespace DigiPhant
 
         string GroupCalibrationIssue(float now)
         {
-            if (!HasCurrentPoseSample(0, now) || !IsTracked(1, now)
-                || !HasCurrentPoseSample(1, now) || !IsTracked(2, now))
+            if (!HasCurrentPoseSample(1, now) || !IsTracked(2, now))
+                return simplifiedTeamControls ? "Show the Steerer with their head upright." : "Show the Trunk Controller to collect neutral.";
+            if (!simplifiedTeamControls && (!HasCurrentPoseSample(0, now) || !IsTracked(1, now)))
                 return "Show the Navigator and Trunk Controller to collect neutral.";
             return roles.CalibrationIssue(now);
         }
@@ -628,7 +632,7 @@ namespace DigiPhant
             }
             if (IsCalibrated || groupCalibrationPaused) return;
             bool ready = true;
-            for (int i = 0; i < groupReadyAt.Length; i++)
+            for (int i = simplifiedTeamControls ? 1 : 0; i < groupReadyAt.Length; i++)
             {
                 int slot = i + 1;
                 if (GroupZoneContested(slot)) groupReadyAt[i] = -1000;
@@ -944,7 +948,9 @@ namespace DigiPhant
             {
                 DrawPhaseHeading("1   Choose a control mode");
                 if (gameOwnsDrinkFeedback)
-                    GUILayout.Label("Navigator brings the elephant to a basin. Trunk lowers the trunk. Drinker makes the sip gesture.");
+                    GUILayout.Label(simplifiedTeamControls
+                        ? "Navigator walks. Steerer turns. Drinker triggers an automatic sip at the well."
+                        : "Navigator brings the elephant to a basin. Trunk lowers the trunk. Drinker makes the sip gesture.");
                 roles.DrawMode();
                 GUILayout.Space(8);
                 if (roles.Active && GUILayout.Button("Continue"))
@@ -970,7 +976,7 @@ namespace DigiPhant
             else if (step == 3 && assigning)
             {
                 DrawPhaseHeading("3   Stand in your role zone");
-                GUILayout.Label("In the mirrored preview, stand left to right: Drinker, Trunk, Navigator.");
+                GUILayout.Label($"In the mirrored preview, stand left to right: Drinker, {RoleDisplayName(SojuphantRole.Trunk)}, Navigator.");
                 GUILayout.Label($"Full frame {detectedPeople} · Zone recovery +{recoveredPeople} · Usable {usablePeople}");
                 GUILayout.Label("Each zone controls its role. One person per zone.");
                 if (Status.StartsWith("Calibration needs more samples.", StringComparison.Ordinal)) GUILayout.Label(Status);
@@ -989,7 +995,8 @@ namespace DigiPhant
                 {
                     GUILayout.Label($"Collecting neutral  ·  {Mathf.Max(0, Mathf.CeilToInt(calibrationDeadline - now))}", sectionHeading);
                     if (SelectingRoles)
-                        GUILayout.Label($"Navigator {calibrationSamples[0].Frames} frames · Trunk {calibrationSamples[1].Frames} frames");
+                        GUILayout.Label(simplifiedTeamControls ? $"Steerer {calibrationSamples[1].Frames} pose frames"
+                            : $"Navigator {calibrationSamples[0].Frames} frames · Trunk {calibrationSamples[1].Frames} frames");
                     else GUILayout.Label($"{calibrationSamples[0].Frames} pose frames collected");
                     if (GUILayout.Button(SelectingRoles ? "Pause auto-calibration" : "Cancel countdown"))
                     {
@@ -1000,7 +1007,9 @@ namespace DigiPhant
                 else
                 {
                     if (Status.StartsWith("Calibration needs more samples.", StringComparison.Ordinal)) GUILayout.Label(Status);
-                    GUILayout.Label(issue ?? (SelectingRoles ? "Countdown can start when both movement roles are seen." : "Ready to calibrate."));
+                    GUILayout.Label(issue ?? (SelectingRoles
+                        ? simplifiedTeamControls ? "Countdown starts when the Steerer is ready." : "Countdown can start when both movement roles are seen."
+                        : "Ready to calibrate."));
                     if (SelectingRoles)
                     {
                         if (groupCalibrationPaused && GUILayout.Button("Resume auto-calibration"))
@@ -1249,7 +1258,7 @@ namespace DigiPhant
                 visionMetricCaption.fontSize = Mathf.Max(10, Mathf.RoundToInt(17 * scale));
                 visionMetricDetail.fontSize = Mathf.Max(9, Mathf.RoundToInt(13 * scale));
                 visionMetricCaption.normal.textColor = Color.white;
-                GUI.Label(Row(4, 23), role.ToString().ToUpperInvariant(), visionMetricCaption);
+                GUI.Label(Row(4, 23), RoleDisplayName(role).ToUpperInvariant(), visionMetricCaption);
                 GUI.Label(Row(25, 21), motion.Label, visionMetricCaption);
                 string value = motion.Value?.ToString(motion.Signed ? "+0.000;-0.000;0.000" : "F2") ?? "—";
                 visionMetricNumber.fontSize = Mathf.Clamp(Mathf.FloorToInt((cardWidth - 14) / Mathf.Max(2, value.Length * .57f)),

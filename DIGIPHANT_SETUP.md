@@ -899,6 +899,55 @@ and restart restores the starting state. The batch editor did not
 produce an interactive HUD screenshot. Live camera, recording, and
 frame-rate checks on the target machine remain separate.
 
+## Current team controls and well gameplay
+
+Open `Assets/DigiPhant/Scenes/Sojuphant_Festival.unity` for the festival
+presentation or `Assets/DigiPhant/Scenes/DigiPhant.unity` for the bottle
+village. Both scenes use the revised controls. Older control and gameplay
+sections describe earlier iterations.
+
+1. In Three Player, use the mirrored preview to stand in the labeled zones
+   from left to right: **Drinker**, **Steerer**, **Navigator**. Steerer looks
+   straight ahead with the head upright and arms relaxed for neutral.
+   Navigator and Drinker have no neutral gesture to perform.
+2. Navigator raises either wrist above the shoulder line and holds it
+   there to walk. Lower it to stop. Steerer tilts their head left or right
+   to turn, including while stationary.
+3. Try the usual Drinker hand-to-mouth gesture away from a station. Look
+   for **Go to a drinking well to sip**. Approach a well and repeat. The
+   well wall stops the elephant outside the basin, and the trunk reaches
+   in on its own. Watch for the ripple, falling liquid surface and brief
+   cheek color. Move the hand away to rearm.
+4. Sip at three different wells. After the third sip, wait for the
+   elephant to fall and get back up. Cross the finish in the course
+   direction to see the tipsy finish and orbiting stars. Select **Play
+   again** to refill the wells and reset the run.
+
+Use **Solo Camera** to isolate each role or **Manual** to test the course
+with the **Forward**, **Left / right** and **Simulate drink gesture** controls. Enable
+`Show Gameplay Debug` on `SojuphantGame` to jump to the next unserved
+station. The **DEBUG ON** vision panel during setup and play shows both
+wrist offsets, the forward command and movement block reason for
+Navigator, head-roll angle and turn command for Steerer, and mouth
+distance and gesture state for Drinker.
+
+The scene flags and team role routing are in `DigiPhantController`,
+`SojuphantRoles`, `SojuphantTeamControls` and `DigiPhantCameraPreview`.
+The station prefabs contain the rim colliders shared by both scenes.
+`SojuphantGame`, `SojuphantGameHud`, `SojuphantStation`,
+`SojuphantPerformance` and `FestivalLiquid.shader` implement the sip and
+finish presentation. The camera bridge, vision models and recording
+pipeline use their existing entry points.
+
+Unity 6000.6.10f1 passed camera, locomotion, role, Savannah and gameplay
+validation. The locomotion capsule stopped outside all four well rims in
+both scenes while remaining in sip range. The camera-free Festival Play
+test checked the outside-well prompt, three simulated drink gestures,
+lowering and emptying the liquid, third-drink recovery, finish collapse
+and stars, JSON export, and restart. The bridge's 23 Python tests passed.
+Live three-person camera gestures, the rendered effects and a fresh
+performance recording still need a live session.
+
 ## In-game vision debugging
 
 Vision debugging starts enabled each time you enter Play mode. Use the
@@ -917,9 +966,8 @@ preview is fitted below the cards.
 Turn debugging off before performance recording to keep the numeric
 cards out of the capture. The toggle itself stays visible.
 
-The Navigator uses head-roll and wrist confidence. The Trunk Controller
-uses the hand-to-nose distance, nose-hold confidence and face or wrist
-height confidence. The Drinker in group mode needs a fresh assigned pose
+Navigator uses wrist confidence, Steerer uses head-roll confidence, and
+the Drinker in group mode needs a fresh assigned pose
 and has no neutral gesture requirement. If the bridge rejects a detected
 body before assignment, its card can show the actual bridge confidence
 against 0.50. That bridge value is the lowest confidence among both

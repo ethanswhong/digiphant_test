@@ -19,6 +19,8 @@ namespace DigiPhant.Editor
             try
             {
                 void Check(bool ok, string reason) { if (!ok) throw new InvalidOperationException(reason); }
+                Check(controller.simplifiedTeamControls, "Reference scene should start with split team controls");
+                controller.simplifiedTeamControls = false; // Keep coverage of the existing compatibility mode.
                 var loco = controller.GetComponent<DigiPhantLocomotion>();
                 var roles = controller.SetupSojuphant();
                 controller.CaptureRestPose();
@@ -397,6 +399,27 @@ namespace DigiPhant.Editor
                 for (int i = 0; i < 3; i++) trunkSamples.Add(trunkSample, true, true, .5f, .55f);
                 Check(Mathf.Abs(trunkSamples.Average(2).trunkHeights[9] - .6f) < .001f,
                     "Trunk wrist calibration included frames before the nose hold");
+
+                controller.simplifiedTeamControls = true;
+                roles.Configure(SojuphantMode.SoloCamera, SojuphantRole.Navigator);
+                leftWrist = -.4f; rightWrist = .03f;
+                HandPose(33, -19); Step(33);
+                Check(roles.Forward == loco.runThreshold && roles.Steering == 0 && roles.ActiveNavigatorHand == 2
+                    && !roles.NeedsCalibration, "A raised right wrist did not drive forward without calibration");
+                leftWrist = .05f; rightWrist = -.3f;
+                HandPose(33.1f, 20); Step(33.1f);
+                Check(roles.Forward == loco.runThreshold && roles.ActiveNavigatorHand == 1 && roles.Steering == 0,
+                    "Switching to the raised left wrist did not preserve forward-only travel");
+                leftWrist = -.2f;
+                HandPose(33.2f, 2); Step(33.2f);
+                Check(roles.Forward == 0 && loco.CurrentSpeed == 0, "Lowering both hands did not stop");
+                roles.Configure(SojuphantMode.Hybrid, SojuphantRole.Trunk);
+                HandPose(34, 2);
+                Check(controller.CalibrateAt(34), "Steerer did not calibrate from upright head roll without a nose hold");
+                roles.SetManualNavigation(.38f, 0);
+                HandPose(34.1f, -16); Step(34.1f);
+                Check(roles.Steering < 0 && Mathf.Approximately(roles.Forward, .38f)
+                    && !roles.TrunkActive && roles.TrunkTarget == 0, "Steerer did not independently steer");
                 roles.Configure(SojuphantMode.Legacy, SojuphantRole.Navigator);
 
                 Check(SojuphantRoles.MotionGapWeight(.08f) == 1 && Mathf.Abs(SojuphantRoles.MotionGapWeight(.25f) - .5f) < .001f

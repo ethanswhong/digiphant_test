@@ -1,12 +1,33 @@
 # Sojuphant design
 
-Three performers steer one elephant around the Savannah Course. The Navigator
-controls travel and turning, the Trunk Controller shapes the trunk, and the
-Drinker signals a virtual sip. All drinks and effects are simulated. The three
-inputs should feel distinct and the performers should be able to coordinate
-while watching the same steady camera.
+**Milestone status — Success, approved by the project owner on December 2, 2026.**
+The approved checkpoint includes the split team controls, automatic well
+interaction and tipsy finish in the Festival scene. See the setup guide for
+the verification record and play instructions.
+[Current controls and well gameplay](DIGIPHANT_SETUP.md#current-team-controls-and-well-gameplay)
 
-## Phase 3 controls
+Three performers guide one elephant around the Savannah Course. All drinks
+and effects are simulated. The camera preview and vision cards use the same
+mirrored role positions.
+
+## Current team controls
+
+| Role | Camera input | Gameplay signal |
+| --- | --- | --- |
+| Navigator | Raise either tracked wrist above the shoulder line. Hold it there to keep walking forward. | `Forward` |
+| Steerer | Set neutral looking straight ahead, then tilt the head left or right. | `Steering` |
+| Drinker | Bring either hand close to the mouth, then move it away to rearm. | `DrinkRequested` |
+
+The scenes use a shoulder-relative zero for walking and the existing
+neutral-relative head-roll mapping for turning. A brief wrist dropout eases
+the walking command. A tracked wrist coming down stops it. In Three Player,
+the mirrored preview shows Drinker, Steerer and Navigator from left to
+right. Neutral calibration samples only Steerer, using the arms-relaxed
+silhouette. Solo Camera can test each role, and Hybrid provides the other
+roles as manual inputs. The existing `Trunk` enum slot is used for Steerer
+to preserve serialized role selection.
+
+## Earlier Phase 3 controls
 
 | Role | Camera input | Gameplay-facing signal |
 | --- | --- | --- |
@@ -57,36 +78,31 @@ visible liquid, bilingual placards, and unbranded bottles.
 | `maekju-south` | Maekju · 맥주 | Outside the southern straight |
 | `soju-east` | Soju · 소주 | Outside the eastern straight |
 
-`SojuphantGame` subscribes to `DrinkRequested`. It accepts a virtual sip
-only in range of an unserved station, with a lowered active trunk (or its
-brief grace window), and at low travel speed. The travel root is the range
-reference. The default station radius is 5.2 units, the applied trunk
-position threshold is −0.42, grace is 0.40 seconds, and maximum
-sip speed is 0.9 units per second. The nearest unserved basin takes
-precedence when zones overlap. A served station stays served for the run.
+`SojuphantGame` subscribes to `DrinkRequested`. In the current scenes, a sip
+is available when the travel root is in an unserved station's approach
+zone, usually within 5.2 units of its center. The nearest unserved basin
+takes precedence when zones overlap. Outside a zone the HUD directs the
+player to a well, and each station can be served once per run. A solid ring
+around the rim stops the locomotion capsule outside the well. The elephant
+briefly stops walking and uses its trunk joints to reach the liquid.
 
-An accepted sip drains the animated liquid, marks the placard **SERVED**,
-plays an original synthesized chime and displays **CHEERS!** with the existing
-head dip and fill effect. Rejected gestures show the reason. The HUD keeps the
-drink count, visual tipsiness, and timer separate from pose debugging.
+The liquid shader adds moving highlights and a ripple at the trunk tip.
+The surface pales, shrinks and lowers into the well. An accepted sip marks
+the placard **SERVED**, plays a synthesized chime and displays **CHEERS!**.
+The HUD keeps the drink count, visual tipsiness and timer separate from
+pose debugging.
 
-Tipsiness changes the size of two locally attached cheek patches and
-introduces floating stars at higher progress. It leaves travel speed,
-steering and gestures intact. Crossing the decorated finish plane from the
-route side ends the run regardless of drinks served. A tipsy finish rolls
-the visual rig sideways and keeps its baked mesh above the course floor.
-A sober finish gives a small head salute. **Play again** restores the
-starting pose, camera, empty session log and all four stations.
+A sip briefly colors both cheeks. On the third sip, the elephant stumbles,
+falls and gets back up before returning control. Crossing the finish plane
+from the route side ends the run regardless of drinks served. A tipsy
+finish adds a wobble, settled fall, muted blush and orbiting stars. A sober
+finish gives a small head salute. **Play again** restores the starting
+pose, camera, empty session log and all four stations.
 
 Each run has its own JSON file with UTC timestamps, mode, station IDs,
 approaches, accepted and rejected attempts with reasons, station durations
 and completion time. Debug actions mark the run as such in the export.
 Manual, Solo, Hybrid and Three Player use the same gameplay subscriber.
 
-The automated checks passed the full route, all four station approaches,
-sip gating and duplicate rejection, and both finish outcomes. A separate
-camera-free Play-mode smoke test exercised a manual sip, a finish crossing,
-JSON export and restart. Live performer timing, the rendered finish and
-audio, and a fresh performance recording remain interactive checks. See
-[the setup guide](DIGIPHANT_SETUP.md#sojuphant-phases-46-gameplay) for the
-test steps and modified files.
+See the setup guide for verification and the manual test sequence.
+[Current controls and well gameplay](DIGIPHANT_SETUP.md#current-team-controls-and-well-gameplay)

@@ -38,7 +38,7 @@ namespace DigiPhant
         }
     }
 
-    public sealed class SojuphantRoles : MonoBehaviour
+    public sealed partial class SojuphantRoles : MonoBehaviour
     {
         enum CalibrationBlock { None, Head, Wrist, Nose, TrunkHeight, LegacyWrist, LegacyLean, LegacyTrunk }
         static readonly string[] ModeNames = { "Manual", "Solo Camera", "Hybrid", "Three Player", "Legacy" };
@@ -91,7 +91,8 @@ namespace DigiPhant
         public bool TrunkLowered => Active && TrunkActive && TrunkPosition <= -.5f;
         public Vector3 NavigationPosition => locomotion.travelRoot.position;
         public float MouthDistance { get; private set; } = -1;
-        public bool NeedsCalibration => CameraSlot(SojuphantRole.Navigator) != 0 || CameraSlot(SojuphantRole.Trunk) != 0;
+        public bool NeedsCalibration => (!controller.simplifiedTeamControls && CameraSlot(SojuphantRole.Navigator) != 0)
+            || CameraSlot(SojuphantRole.Trunk) != 0;
         public event Action DrinkRequested;
 
         internal void Bind(DigiPhantController owner)
@@ -136,6 +137,13 @@ namespace DigiPhant
 
         internal string CalibrationIssue(float now, SojuphantRole? only = null)
         {
+            if (controller.simplifiedTeamControls)
+            {
+                int steerer = CameraSlot(SojuphantRole.Trunk);
+                return steerer != 0 && (!only.HasValue || only == SojuphantRole.Trunk)
+                    && (controller.GroupZoneContested(steerer) || !controller.TryHeadRoll(steerer, now, out _, out _, out _))
+                    ? $"P{steerer} Steerer: look straight ahead with both eyes visible." : null;
+            }
             int first = only.HasValue ? (int)only.Value : 0;
             int last = only.HasValue ? first : (int)SojuphantRole.Trunk;
             for (int i = first; i <= last; i++)
@@ -186,6 +194,12 @@ namespace DigiPhant
 
         internal string AveragedCalibrationIssue(PerformerFrame[] samples, bool hands)
         {
+            if (controller.simplifiedTeamControls)
+            {
+                int steerer = CameraSlot(SojuphantRole.Trunk);
+                return steerer != 0 && (!hands || samples[steerer - 1].headRoll == null)
+                    ? "Steerer: too few valid head-roll samples." : null;
+            }
             for (int i = 0; i <= (int)SojuphantRole.Trunk; i++)
             {
                 var role = (SojuphantRole)i;
@@ -211,6 +225,7 @@ namespace DigiPhant
 
         internal VisionGateMetric RoleVisionGate(SojuphantRole role, float now)
         {
+            if (controller.simplifiedTeamControls && role != SojuphantRole.Drinker) return TeamVisionGate(role, now);
             int slot = CameraSlot(role);
             var block = GetCalibrationBlock(role, slot, now);
             float cutoff = controller.minimumConfidence;
@@ -300,6 +315,7 @@ namespace DigiPhant
 
         internal VisionMotionMetric RoleVisionMotion(SojuphantRole role, float now)
         {
+            if (controller.simplifiedTeamControls && role != SojuphantRole.Drinker) return TeamVisionMotion(role, now);
             int slot = CameraSlot(role);
             var pose = controller.GesturePose(slot, now);
             return role switch
@@ -415,6 +431,10 @@ namespace DigiPhant
         {
             if (Mode == SojuphantMode.ThreePlayer)
                 return "Keep each player visible in their labeled zone.";
+            if (controller.simplifiedTeamControls)
+                return SelectedRole == SojuphantRole.Navigator ? "Show both shoulders and either wrist."
+                    : SelectedRole == SojuphantRole.Trunk ? "Face the camera. Keep your head upright for neutral."
+                    : "Show your face and the hand you will drink with.";
             if (controller.HandProtocol)
                 return SelectedRole == SojuphantRole.Navigator ? "Face the camera and show either hand."
                     : SelectedRole == SojuphantRole.Trunk ? "Show both shoulders and hold your nose with either hand."
@@ -426,6 +446,7 @@ namespace DigiPhant
 
         internal string NeutralInstructions()
         {
+            if (controller.simplifiedTeamControls) return "Steerer: look straight ahead with your head upright and arms relaxed.";
             bool nav = CameraSlot(SojuphantRole.Navigator) != 0;
             bool trunk = CameraSlot(SojuphantRole.Trunk) != 0 && controller.HandProtocol;
             string navigation = nav ? "Navigator: hold your chosen wrist at middle height and lower the other hand." : "";
@@ -460,6 +481,13 @@ namespace DigiPhant
         internal void Sample(float now, float dt)
         {
             Forward = Steering = 0;
+            if (controller.simplifiedTeamControls) SampleTeamMovement(now, dt);
+            else SampleOriginalMovement(now, dt);
+            SampleDrink(now);
+        }
+
+        void SampleOriginalMovement(float now, float dt)
+        {
             int navigator = CameraSlot(SojuphantRole.Navigator);
             if (IsManual(SojuphantRole.Navigator))
             {
@@ -488,8 +516,12 @@ namespace DigiPhant
                     && controller.TryReadMovement(trunk, Movement.RightHandHeight, now, out height);
             TrunkTarget = !TrunkActive ? 0 : trunk == 0 ? manualTrunk : Map(height, .08f, .65f);
             if (trunk != 0 && controller.HandProtocol) SampleTrunk(trunk, now);
+        }
 
-            int drinker = Mode == SojuphantMode.ThreePlayer && !controller.IsCalibrated ? 0 : CameraSlot(SojuphantRole.Drinker);
+        void SampleDrink(float now)
+        {
+            int drinker = Mode == SojuphantMode.ThreePlayer && !controller.IsCalibrated && !controller.simplifiedTeamControls
+                ? 0 : CameraSlot(SojuphantRole.Drinker);
             if (drinker != 0 && controller.HandProtocol) SampleDrinker(drinker, now);
             else if (drinker != 0 && controller.TryReadMouthDistance(drinker, now, out float distance, out float sampleTime))
             {
@@ -529,6 +561,13 @@ namespace DigiPhant
 
         void SampleNavigator(int slot, float now, float dt)
         {
+            float target = SampleHeadSteering(slot, now, dt);
+            if (!controller.gestures.experimentalFingerTravel) SampleWristTravel(slot, now, target);
+            else SampleFingerTravel(slot, now, target);
+        }
+
+        float SampleHeadSteering(int slot, float now, float dt)
+        {
             var settings = controller.gestures;
             bool rollVisible = controller.TryHeadRoll(slot, now, out _, out _, out float angle);
             bool canBridge = Mode != SojuphantMode.ThreePlayer || controller.CanBridgeGroupGap(slot);
@@ -547,12 +586,12 @@ namespace DigiPhant
                 lastRollCommand = Steering;
             }
 
-            if (!settings.experimentalFingerTravel)
-            {
-                SampleWristTravel(slot, now, target);
-                return;
-            }
+            return target;
+        }
 
+        void SampleFingerTravel(int slot, float now, float target)
+        {
+            var settings = controller.gestures;
             var pose = controller.GesturePose(slot, now);
             var hand = PickHand(pose, navigatorSide, _ => true);
             if (hand == null)
@@ -685,7 +724,7 @@ namespace DigiPhant
 
         internal void CaptureGestureNeutral(float now, PerformerFrame[] averaged = null)
         {
-            if (!controller.HandProtocol) return;
+            if (!controller.HandProtocol || controller.simplifiedTeamControls) return;
             int navigator = CameraSlot(SojuphantRole.Navigator);
             if (navigator != 0 && !controller.gestures.experimentalFingerTravel)
             {
@@ -889,6 +928,7 @@ namespace DigiPhant
         internal void ResetGestureInputs()
         {
             navigatorSide = trunkSide = 0;
+            raisedTeamHand = 0;
             neutralHand = neutralShoulderWrist = null;
             neutralWristImageY = null;
             wristSource = null;
@@ -942,11 +982,18 @@ namespace DigiPhant
             var mode = (SojuphantMode)GUILayout.SelectionGrid((int)Mode, ModeNames, 2);
             var role = SelectedRole;
             if (mode == SojuphantMode.SoloCamera || mode == SojuphantMode.Hybrid)
-                role = (SojuphantRole)GUILayout.SelectionGrid((int)role, RoleNames, 2);
+                role = (SojuphantRole)GUILayout.SelectionGrid((int)role, controller.simplifiedTeamControls ? TeamRoleNames : RoleNames, 2);
             Configure(mode, role);
         }
 
         internal void DrawControls(float now)
+        {
+            if (controller.simplifiedTeamControls) DrawTeamMovementControls(now);
+            else DrawOriginalMovementControls(now);
+            DrawDrinkerControls(now);
+        }
+
+        void DrawOriginalMovementControls(float now)
         {
             if (IsManual(SojuphantRole.Navigator) || CameraSlot(SojuphantRole.Navigator) != 0)
             {
@@ -1006,6 +1053,10 @@ namespace DigiPhant
                         : cameraTrunkOverride ? "Raise or lower your right wrist." : "Enable trunk control, then move your right wrist.");
                 GUILayout.Space(12);
             }
+        }
+
+        void DrawDrinkerControls(float now)
+        {
             if (IsManual(SojuphantRole.Drinker) || CameraSlot(SojuphantRole.Drinker) != 0)
             {
                 GUILayout.Label($"Drinker · {Source(SojuphantRole.Drinker, now)}");
@@ -1024,6 +1075,7 @@ namespace DigiPhant
 
         internal void DrawPoseDebug(float now)
         {
+            if (controller.simplifiedTeamControls) { DrawTeamDebug(now); return; }
             void Signal(int slot, Movement movement, string label)
             {
                 if (!controller.TryReadPoseDebug(slot, movement, now, out float raw, out float confidence, out float? neutral))
@@ -1144,7 +1196,7 @@ namespace DigiPhant
 
         internal void DrawNavigatorTuning(float now)
         {
-            if (CameraSlot(SojuphantRole.Navigator) == 0 || !controller.IsCalibrated
+            if (controller.simplifiedTeamControls || CameraSlot(SojuphantRole.Navigator) == 0 || !controller.IsCalibrated
                 || !controller.HandProtocol || controller.gestures.experimentalFingerTravel) return;
             var settings = controller.gestures;
             GUILayout.Space(10);

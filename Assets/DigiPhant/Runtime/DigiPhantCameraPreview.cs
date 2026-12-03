@@ -407,7 +407,8 @@ namespace DigiPhant
                 GUI.DrawTexture(heading, Texture2D.whiteTexture);
                 GUI.color = color;
                 setupZoneLabel.normal.textColor = positioned ? new Color(.04f, .10f, .14f) : RoleColors[atlasIndex];
-                string role = showRoles ? SetupZones[atlasIndex] : ((SojuphantRole)soloRole).ToString();
+                string role = showRoles ? controller && controller.simplifiedTeamControls && atlasIndex == 1 ? "P2 Steerer" : SetupZones[atlasIndex]
+                    : controller ? controller.RoleDisplayName((SojuphantRole)soloRole) : ((SojuphantRole)soloRole).ToString();
                 GUI.Label(heading, !guiding && !inFrame ? $"P{3 - atlasIndex} Missing" : role, setupZoneLabel);
                 if (guiding)
                 {
@@ -439,6 +440,7 @@ namespace DigiPhant
                 loadedPoseAtlas = true;
             }
             var color = GUI.color;
+            bool relaxed = controller && controller.simplifiedTeamControls;
             if (poseAtlas)
             {
                 bool upperBody = controller && controller.upperBodyOnly;
@@ -450,7 +452,7 @@ namespace DigiPhant
                 float figureWidth = heightLimit * aspect;
                 var figure = new Rect(zone.center.x - figureWidth / 2,
                     zone.y + (zone.height - heightLimit) * .22f, figureWidth, heightLimit);
-                var uv = new Rect((atlasIndex + (1 - cropWidth) / 2) / 3,
+                var uv = new Rect(((relaxed ? 0 : atlasIndex) + (1 - cropWidth) / 2) / 3,
                     1 - cropHeight, cropWidth / 3, cropHeight);
                 GUI.color = new Color(1, 1, 1, !inFrame || needsPose ? .65f : .25f);
                 GUI.DrawTextureWithTexCoords(figure, poseAtlas, uv);
@@ -462,7 +464,7 @@ namespace DigiPhant
             poseCueLabel.normal.textColor = !inFrame ? new Color(1, .73f, .56f)
                 : needsPose ? Color.white : RoleColors[atlasIndex];
             string caption = !inFrame ? "PLAYER MISSING"
-                : needsPose ? "MATCH THE POSE\n" + PoseCues[atlasIndex]
+                : needsPose ? "MATCH THE POSE\n" + (relaxed ? "LOOK STRAIGHT · ARMS RELAXED" : PoseCues[atlasIndex])
                 : counting ? "HOLD STILL" : "READY";
             float height = poseCueLabel.fontSize * 2 + 8;
             var cue = new Rect(zone.x + 5, zone.yMax - height - 6, Mathf.Max(1, zone.width - 10), height);

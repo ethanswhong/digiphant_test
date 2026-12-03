@@ -25,7 +25,10 @@ namespace DigiPhant.Editor
                 Check(game && game.finish && game.stations.Length == 4, "Gameplay scene is incomplete");
                 Check(game.stations.Select(s => s.stationId).Distinct().Count() == 4
                     && game.stations.Select(s => s.beverage).Distinct().Count() == 3, "Beverages or station IDs are missing");
-                Check(game.GetComponentsInChildren<Collider>().Length == 0, "Gameplay assets block the route");
+                var walls = game.GetComponentsInChildren<Collider>();
+                Check(walls.Length == game.stations.Length * 16 && walls.All(wall =>
+                    wall is BoxCollider && wall.transform.parent.name == SojuphantStation.WellBarrierName),
+                    "Only the solid well rings should contribute station collisions");
                 var controller = game.controller;
                 var loco = controller.GetComponent<DigiPhantLocomotion>();
                 Check(loco && loco.Initialise(), "Missing rig and travel bindings");
@@ -60,18 +63,49 @@ namespace DigiPhant.Editor
                         $"Unreachable or encroaching station: {station.stationId}");
                 }
 
+                foreach (var station in game.stations)
+                {
+                    Vector3 position = station.transform.TransformPoint(station.practiceOffset);
+                    position.y = origin.y;
+                    Vector3 direction = station.transform.position - position;
+                    direction.y = 0;
+                    loco.travelRoot.SetPositionAndRotation(position, Quaternion.LookRotation(direction));
+                    Physics.SyncTransforms();
+                    loco.testForward = loco.runThreshold;
+                    bool stopped = false;
+                    for (int frame = 0; frame < 90; frame++)
+                    {
+                        loco.Evaluate(frame * .05f, .05f);
+                        if (loco.MovementBlockReason != "Obstacle collision") continue;
+                        stopped = true;
+                        break;
+                    }
+                    float distance = Mathf.Sqrt(station.DistanceSquared(loco.travelRoot.position));
+                    Check(stopped && distance > 1.35f && distance < station.radius,
+                        $"The elephant did not stop outside the well within sip range: {station.stationId}, {distance:F2}");
+                    loco.StopAnimation();
+                    loco.StopMotion();
+                }
+                loco.ResetPosition();
+                Debug.Log("SOJUPHANT_WELL_COLLISIONS_OK | locomotion capsule stopped outside all four wells within sip range");
+
                 game.StartRun(0, origin);
                 Check(!game.AttemptDrink(0), "An outside-zone gesture was accepted");
+                Check(game.Feedback == "Go to a drinking well to sip", "The outside-zone gesture did not give directions");
                 float now = 1;
                 foreach (var station in game.stations)
                 {
-                    Vector3 center = station.transform.position;
-                    game.Tick(now, center, false, 0);
-                    Check(game.Nearby == station && !game.AttemptDrink(0), "Station accepted neutral trunk");
-                    game.Tick(now + .1f, center, true, -.8f);
-                    Check(game.TrunkReady && !game.AttemptDrink(game.maximumSipSpeed + .1f), "A passing gesture was accepted");
-                    game.Tick(now + .2f, center, false, 0);
-                    Check(game.AttemptDrink(0) && station.Consumed && !game.AttemptDrink(0), "Grace or once-per-station handling failed");
+                    Vector3 position = station.transform.TransformPoint(station.practiceOffset);
+                    game.Tick(now, position, false, 0);
+                    Check(game.Nearby == station && game.TrunkReady && game.AttemptDrink(0) && station.Consumed
+                        && !game.AttemptDrink(0), "Automatic sip or once-per-station handling failed");
+                    Vector3 liquidStart = station.liquid.localPosition;
+                    station.BeginDrain(station.SipPointFor(position));
+                    station.AdvanceLiquid(.7f);
+                    Check(station.liquid.gameObject.activeSelf && station.liquid.localPosition.y < liquidStart.y,
+                        "A consumed well did not lower its liquid mesh");
+                    station.AdvanceLiquid(2);
+                    Check(!station.liquid.gameObject.activeSelf, "A consumed well did not fully drain");
                     if (station.signArtwork)
                     {
                         station.signArtwork.GetPropertyBlock(signProperties);
@@ -89,7 +123,7 @@ namespace DigiPhant.Editor
                 Check(game.Finished && !game.AttemptDrink(0), "Finish failed or accepted another drink");
                 string json = game.SessionJson("finished");
                 Check(json.Contains("station_approach") && json.Contains("drink_success") && json.Contains("drink_failed")
-                    && json.Contains("moving_too_fast") && json.Contains("finishedUtc") && json.Contains("stationSeconds"),
+                    && json.Contains("outside_station") && json.Contains("finishedUtc") && json.Contains("stationSeconds"),
                     "Missing session analytics");
                 game.StartRun(now + 2, origin);
                 Check(game.Drinks == 0 && game.Elapsed == 0 && !game.Finished && game.stations.All(s => !s.Consumed),
@@ -108,8 +142,21 @@ namespace DigiPhant.Editor
                 {
                     using (var performance = new SojuphantPerformance(loco, controller))
                     {
+                        var station = game.stations[0];
+                        var visitor = station.transform.TransformPoint(station.practiceOffset);
+                        visitor.y = origin.y;
+                        loco.travelRoot.position = visitor;
+                        var target = station.SipPointFor(visitor);
+                        float restDistance = performance.TrunkTipDistance(target);
+                        performance.BeginSip(-2, target);
+                        performance.Update(-1.28f);
+                        float closest = performance.TrunkTipDistance(target);
+                        Debug.Log($"SOJUPHANT_SIP_REACH | rest {restDistance:F2} | reach {closest:F2}");
+                        Check(closest < .55f, "The automatically aimed trunk could not reach the well liquid");
+                        performance.ResetRun();
+                        loco.ResetPosition();
                         performance.BeginFinish(0, true);
-                        performance.Update(2, 1);
+                        performance.Update(2);
                         skin.BakeMesh(sample);
                         float floor = sample.vertices.Min(point => skin.transform.TransformPoint(point).y);
                         Check(Quaternion.Angle(originalRotation, rig.localRotation) > 55
@@ -119,17 +166,23 @@ namespace DigiPhant.Editor
                         performance.ResetPose();
                         Check(Quaternion.Angle(originalRotation, rig.localRotation) < .05f, "Finish pose did not reset");
                         performance.BeginFinish(3, false);
-                        performance.Update(5, 0);
+                        performance.Update(5);
                         Check(Quaternion.Angle(originalRotation, rig.localRotation) < .05f, "Sober finish collapsed");
+                        performance.BeginStumble(6);
+                        performance.Update(7.45f);
+                        Check(Quaternion.Angle(originalRotation, rig.localRotation) > 55, "Third-drink stumble did not fall");
+                        performance.Update(9);
+                        Check(Quaternion.Angle(originalRotation, rig.localRotation) < .05f, "Third-drink stumble did not recover");
                     }
                 }
                 finally { Object.DestroyImmediate(sample); }
-                Debug.Log("SOJUPHANT_GAMEPLAY_VALIDATION_OK | station prefabs/clearance | collaborative sipping/grace | once-only | tipsiness | finish/grounding | restart state | JSON");
+                Debug.Log("SOJUPHANT_GAMEPLAY_VALIDATION_OK | well rings and clearance | automatic sip reach | draining and once-only | fall recovery | finish | restart | JSON");
             }
             finally
             {
                 EditorSceneManager.OpenScene(scenePath);
-                EditorSceneManager.RestoreSceneManagerSetup(original);
+                if (original.Length > 0 && original.All(openScene => !string.IsNullOrEmpty(openScene.path)))
+                    EditorSceneManager.RestoreSceneManagerSetup(original);
             }
         }
     }

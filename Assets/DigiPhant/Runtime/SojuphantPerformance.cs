@@ -8,32 +8,46 @@ namespace DigiPhant
     // Presentation-only effects. The travel root, camera tracking and gesture inputs stay untouched.
     internal sealed class SojuphantPerformance : IDisposable
     {
+        public const float SipSeconds = 1.66f;
+        public const float StumbleSeconds = 2.85f;
         readonly DigiPhantLocomotion locomotion;
         readonly Transform rig, head;
+        readonly Transform[] trunk = Array.Empty<Transform>();
+        readonly Transform trunkTip;
+        readonly Quaternion[] sipBoneRotations;
+        readonly Vector3[] sipBonePositions;
+        Vector3 sipTipPosition, drinkTarget, sipDirection;
         readonly SkinnedMeshRenderer skin;
         readonly List<Vector3> vertices = new List<Vector3>();
         readonly Mesh baked = new Mesh();
         readonly Mesh starMesh;
         readonly Material blushMaterial, starMaterial;
         readonly Transform[] cheeks = new Transform[2], stars = new Transform[3];
-        readonly Vector3[] starsRest = new Vector3[3];
         Vector3 rigPosition, cameraPosition;
         Quaternion rigRotation, headRotation, cameraRotation;
-        bool finishActive, collapse, finalPoseApplied;
-        float finishAt, floor;
+        bool finishActive, collapse, finalPoseApplied, sipping, stumbling;
+        float finishAt, floor, blushAt = float.NegativeInfinity;
+        internal float TrunkTipDistance(Vector3 position) => trunkTip ? Vector3.Distance(trunkTip.position, position) : float.PositiveInfinity;
 
         public SojuphantPerformance(DigiPhantLocomotion locomotion, DigiPhantController controller)
         {
             this.locomotion = locomotion;
             rig = locomotion.elephantAnimator.transform;
             foreach (var control in controller.controls)
-                if (control.label == "Head turn" && control.bones.Length != 0)
-                {
-                    head = control.bones[0];
-                    break;
-                }
+            {
+                if (control.bones == null || control.bones.Length == 0) continue;
+                if (control.label == "Head turn") head = control.bones[0];
+                if (control.label == "Trunk curl") trunk = Array.FindAll(control.bones, bone => bone);
+            }
+            if (trunk.Length != 0)
+            {
+                var last = trunk[trunk.Length - 1];
+                trunkTip = last.childCount == 0 ? last : last.GetChild(0);
+            }
+            sipBoneRotations = new Quaternion[trunk.Length];
+            sipBonePositions = new Vector3[trunk.Length];
             skin = rig.GetComponentInChildren<SkinnedMeshRenderer>();
-            blushMaterial = MakeMaterial(new Color(.83f, .23f, .29f));
+            blushMaterial = MakeMaterial(new Color(.72f, .43f, .49f));
             starMaterial = MakeMaterial(new Color(1, .75f, .24f));
             starMesh = MakeStar();
             if (!head) return;
@@ -44,7 +58,6 @@ namespace DigiPhant
                 star.transform.SetParent(head, false);
                 star.AddComponent<MeshFilter>().sharedMesh = starMesh;
                 star.AddComponent<MeshRenderer>().sharedMaterial = starMaterial;
-                starsRest[i] = new Vector3((i - 1) * .58f, .82f + (i % 2) * .17f, .20f);
                 stars[i] = star.transform;
                 star.SetActive(false);
             }
@@ -99,10 +112,27 @@ namespace DigiPhant
 
         public void BeginFinish(float now, bool tipsy)
         {
+            BeginFall(now, tipsy, false);
+        }
+
+        public void BeginStumble(float now)
+        {
+            BeginFall(now, true, true);
+        }
+
+        void BeginFall(float now, bool tipsy, bool temporary)
+        {
+            ResetPose();
             finishAt = now;
             finishActive = true;
             collapse = tipsy;
+            stumbling = temporary;
             finalPoseApplied = false;
+            CapturePose();
+        }
+
+        void CapturePose()
+        {
             rigPosition = rig.localPosition;
             rigRotation = rig.localRotation;
             if (head) headRotation = head.localRotation;
@@ -114,35 +144,66 @@ namespace DigiPhant
             floor = locomotion.travelRoot.position.y + .024f;
         }
 
-        public void Update(float now, float tipsiness)
+        public void BeginSip(float now, Vector3 target)
         {
+            ResetPose();
+            CapturePose();
+            sipping = true;
+            finishAt = blushAt = now;
+            drinkTarget = target;
+            sipDirection = target - locomotion.travelRoot.position;
+            sipDirection.y = 0;
+            for (int i = 0; i < trunk.Length; i++)
+            {
+                sipBonePositions[i] = trunk[i].localPosition;
+                sipBoneRotations[i] = trunk[i].localRotation;
+            }
+            if (trunkTip) sipTipPosition = trunkTip.localPosition;
+        }
+
+        public void Update(float now)
+        {
+            float sipAge = now - blushAt;
+            float blush = Mathf.InverseLerp(.10f, .58f, sipAge) * (1 - Mathf.InverseLerp(.75f, 2.0f, sipAge)) * .53f;
+            if (finishActive && collapse)
+                blush = Mathf.Max(blush, Mathf.SmoothStep(0, stumbling ? .61f : .78f, Mathf.InverseLerp(.04f, .9f, now - finishAt))
+                    * (stumbling ? 1 - Mathf.InverseLerp(1.70f, StumbleSeconds, now - finishAt) : 1));
             for (int i = 0; i < cheeks.Length; i++)
             {
                 if (!cheeks[i]) continue;
-                cheeks[i].gameObject.SetActive(tipsiness > .01f);
-                float size = Mathf.Lerp(.07f, .29f, tipsiness);
-                cheeks[i].localScale = new Vector3(size * 1.35f, size, .035f);
+                cheeks[i].gameObject.SetActive(blush > .035f);
+                float size = Mathf.Lerp(.045f, .235f, blush);
+                cheeks[i].localScale = new Vector3(size * 1.30f, size, .024f);
             }
             for (int i = 0; i < stars.Length; i++)
             {
                 if (!stars[i]) continue;
-                bool visible = tipsiness >= .65f;
+                bool visible = finishActive && collapse && !stumbling && now - finishAt > .65f;
                 stars[i].gameObject.SetActive(visible);
                 if (!visible) continue;
-                float bounce = Mathf.Sin(now * 3.3f + i * 2) * .13f;
-                stars[i].localPosition = starsRest[i] + Vector3.up * bounce;
+                float angle = now * 3.5f + i * Mathf.PI * 2 / stars.Length;
+                stars[i].position = head.position + Vector3.up * (.92f + Mathf.Sin(angle * 2) * .10f)
+                    + new Vector3(Mathf.Cos(angle) * .67f, 0, Mathf.Sin(angle) * .49f);
                 if (locomotion.followCamera)
                     stars[i].rotation = Quaternion.LookRotation(stars[i].position - locomotion.followCamera.transform.position);
-                stars[i].localScale = Vector3.one * Mathf.Lerp(.10f, .20f, tipsiness);
+                stars[i].localScale = Vector3.one * (.145f + .02f * Mathf.Sin(angle));
             }
 
+            if (sipping)
+            {
+                AnimateSip(now - finishAt);
+                return;
+            }
             if (!finishActive || finalPoseApplied) return;
             float age = now - finishAt;
-            float progress = Mathf.InverseLerp(.20f, 1.38f, age);
+            if (stumbling && age >= StumbleSeconds) { ResetPose(); return; }
+            float progress = Mathf.InverseLerp(.28f, 1.36f, age);
+            if (stumbling) progress *= 1 - Mathf.InverseLerp(1.58f, StumbleSeconds, age);
             if (collapse)
             {
                 float lean = Mathf.SmoothStep(0, 1, progress);
-                float wobble = Mathf.Sin(age * 14) * Mathf.Sin(progress * Mathf.PI) * 7;
+                float swayEnvelope = Mathf.InverseLerp(0, .15f, age) * (1 - Mathf.InverseLerp(.52f, 1.38f, age));
+                float wobble = Mathf.Sin(age * 12) * swayEnvelope * 12;
                 rig.localPosition = rigPosition + Vector3.right * (.34f * lean);
                 rig.rotation = Quaternion.AngleAxis(68 * lean + wobble, locomotion.travelRoot.forward)
                     * (rig.parent ? rig.parent.rotation * rigRotation : rigRotation);
@@ -151,13 +212,45 @@ namespace DigiPhant
             else if (head)
                 head.localRotation = headRotation * Quaternion.AngleAxis(-12 * Mathf.Sin(progress * Mathf.PI), Vector3.right);
 
-            if (locomotion.followCamera)
+            if (locomotion.followCamera && !stumbling)
             {
                 Quaternion ending = Quaternion.LookRotation(
                     locomotion.travelRoot.position + locomotion.travelRoot.up * 1.35f - cameraPosition);
                 locomotion.followCamera.transform.rotation = Quaternion.Slerp(cameraRotation, ending, Mathf.SmoothStep(0, 1, progress) * .65f);
             }
-            finalPoseApplied = progress >= 1;
+            finalPoseApplied = !stumbling && progress >= 1;
+        }
+
+        void AnimateSip(float age)
+        {
+            float reach = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(0, .40f, age))
+                * (1 - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(1.12f, SipSeconds, age)));
+            if (sipDirection.sqrMagnitude > .01f)
+            {
+                float yaw = Vector3.SignedAngle(locomotion.travelRoot.forward, sipDirection, Vector3.up);
+                rig.rotation = Quaternion.AngleAxis(yaw * reach, Vector3.up)
+                    * (rig.parent ? rig.parent.rotation * rigRotation : rigRotation);
+            }
+            if (head) head.localRotation = headRotation * Quaternion.AngleAxis(11 * reach, Vector3.right);
+            if (!trunkTip || trunk.Length == 0 || reach <= 0) return;
+            for (int i = 0; i < trunk.Length; i++)
+            {
+                trunk[i].localRotation = sipBoneRotations[i];
+                trunk[i].localPosition = sipBonePositions[i] * (i == 0 ? 1 : 1 + .25f * reach);
+            }
+            if (trunkTip != trunk[trunk.Length - 1]) trunkTip.localPosition = sipTipPosition * (1 + .25f * reach);
+            Vector3 target = Vector3.Lerp(trunkTip.position, drinkTarget, reach);
+            for (int pass = 0; pass < 8; pass++)
+            for (int i = trunk.Length - 1; i >= 0; i--)
+            {
+                var joint = trunk[i];
+                Vector3 current = trunkTip.position - joint.position;
+                Vector3 desired = target - joint.position;
+                if (current.sqrMagnitude < .00001f || desired.sqrMagnitude < .00001f) continue;
+                var correction = Quaternion.FromToRotation(current, desired);
+                joint.rotation = Quaternion.RotateTowards(joint.rotation, correction * joint.rotation, 28f);
+                joint.localRotation = Quaternion.RotateTowards(sipBoneRotations[i], joint.localRotation, 65f);
+            }
         }
 
         void GroundRig()
@@ -173,13 +266,28 @@ namespace DigiPhant
 
         public void ResetPose()
         {
-            if (!finishActive) return;
+            if (!finishActive && !sipping) return;
+            if (sipping)
+            {
+                for (int i = 0; i < trunk.Length; i++)
+                {
+                    trunk[i].localRotation = sipBoneRotations[i];
+                    trunk[i].localPosition = sipBonePositions[i];
+                }
+                if (trunkTip && trunkTip != trunk[trunk.Length - 1]) trunkTip.localPosition = sipTipPosition;
+            }
             rig.localPosition = rigPosition;
             rig.localRotation = rigRotation;
             if (head) head.localRotation = headRotation;
             if (locomotion.followCamera)
                 locomotion.followCamera.transform.SetPositionAndRotation(cameraPosition, cameraRotation);
-            finishActive = false;
+            finishActive = sipping = stumbling = false;
+        }
+
+        public void ResetRun()
+        {
+            ResetPose();
+            blushAt = float.NegativeInfinity;
         }
 
         public void Dispose()

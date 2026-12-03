@@ -113,10 +113,17 @@ namespace DigiPhant.Editor
                 float distance = Vector3.Dot(travel.position - origin, travel.forward);
                 Check(distance > .5f && distance < 4 && locomotion.MovementBlockReason == "Obstacle collision",
                     $"Capsule did not stop at the wall or report it (distance {distance:F2})");
-                Drive(-1, 0);
+                Vector3 wallDirection = travel.forward;
+                if (roles && controller.simplifiedTeamControls)
+                {
+                    // Face away to retreat under the forward-only team controls.
+                    travel.Rotate(Vector3.up, 180f, Space.World);
+                    Drive(1, 0);
+                }
+                else Drive(-1, 0);
                 for (int i = 0; i < 10; i++) Step(.1f);
-                Check(Vector3.Dot(travel.position - origin, travel.forward) < distance - .8f
-                    && locomotion.MovementBlockReason == null, "Could not back away from the wall");
+                Check(Vector3.Dot(travel.position - origin, wallDirection) < distance - .8f
+                    && locomotion.MovementBlockReason == null, "Could not retreat from the wall");
                 Debug.Log($"DIGIPHANT_SAVANNAH_NAVIGATION_OK | {(roles ? "Sojuphant Manual" : "legacy sliders")} | {route.Length - 1} legs plus finish runout | maximum waypoint radius {maxRadius:F2} | camera, reset, wall stop and retreat");
             }
             finally { EditorSceneManager.OpenScene(scenePath); }

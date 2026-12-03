@@ -59,11 +59,12 @@ namespace DigiPhant
             {
                 var station = game.Nearby;
                 Label(card, 78, station.beverage, body, station.accent);
-                string status = station.Consumed ? "Already served" : !game.IsSettled ? "Slow down"
+                string status = game.SipInProgress ? "Taking a sip…" : game.StumbleInProgress ? "Getting back up…"
+                    : station.Consumed ? "Already served" : game.AutomaticSip ? "Drinker · Make the sip gesture" : !game.IsSettled ? "Slow down"
                     : game.TrunkReady ? "Trunk ready   •   Waiting for Drinker" : "Station nearby   •   Lower the trunk";
                 Label(card, 104, status, body, game.TrunkReady ? Mint : Cream);
             }
-            else Label(card, 81, "Navigate  •  Lower trunk  •  Drink", body, Cream);
+            else Label(card, 81, game.AutomaticSip ? "Go to a drinking well" : "Navigate  •  Lower trunk  •  Drink", body, Cream);
 
             if (game.FeedbackRemaining > 0)
             {
