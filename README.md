@@ -23,15 +23,27 @@ in all three submissions.
 
 ## Group Reflection
 
-**Tested improvement.** We made three-person calibration easier during
-rehearsal. The mirrored preview showed where each player should stand and
-what the neutral pose looked like. Once the countdown started, it kept
-running through brief tracking gaps and averaged the valid samples.
+### Tested improvements
 
-**Remaining limitation.** When players overlap during play, the camera
-can briefly lose one role's input. The game eases the previous movement
-command during a short gap. We want to make control resume more smoothly
-when the player becomes visible again.
+- **Calibration experience.** Neutral-pose silhouettes and marked standing
+  positions in the mirrored preview helped players get ready during rehearsal.
+- **Calibration reliability.** We tuned tolerance for brief tracking gaps.
+  Once started, the countdown continued through those gaps and averaged the
+  valid samples, making setup smoother during the live demonstration.
+- **Camera visibility.** Scenery faded when it passed between the camera and
+  the elephant, keeping the elephant visible during playtesting.
+
+### Remaining limitations and next steps
+
+- **Visual polish.** Station feedback and transitions from setup to gameplay
+  could be more cohesive within the project's time and asset budget.
+- **Tracking recovery.** Overlapping performers can briefly lose role input.
+  We want to measure these dropouts and make control resume more smoothly
+  when a player becomes visible again.
+- **Elephant-trunk gesture.** The traditional Korean pose was expressive but
+  hard to recognize consistently and added a task to drinking. We would
+  revisit it as an optional visual response while keeping the hand-to-mouth
+  control for drinking.
 
 [Read the full group reflection](GROUP_REFLECTION.md)
 
