@@ -1,7 +1,32 @@
-# DigiPhant Unity project
+# Sojuphant
 
-Open `Assets/DigiPhant/Scenes/DigiPhant.unity` in Unity **6000.6.10f1**.
-See [DIGIPHANT_SETUP.md](DIGIPHANT_SETUP.md) for setup, live testing and recording, and [VISION.md](VISION.md) for merging vision into another game UI.
+Sojuphant is a three-person motion-controlled Unity game. Navigator raises
+either wrist to walk, Steerer tilts their head to turn, and Drinker brings a
+hand to their mouth to trigger a virtual sip at a well.
+
+## Performance and submission
+
+- [Shared team Git repository](https://github.com/ethanswhong/digiphant_test)
+- [Festival performance scene](Assets/DigiPhant/Scenes/Sojuphant_Festival.unity)
+- Final Festival performance video: pending link confirmation.
+- [Earlier DigiPhant performance recording](https://drive.google.com/file/d/1okuIqFErf4iw3BogBS_06MYVXssV7z83/view?usp=sharing)
+- [DigiPhant setup, testing and recording](DIGIPHANT_SETUP.md)
+- [Sojuphant design](SOJUPHANT_DESIGN.md), [vision integration](VISION.md)
+  and [group reflection](GROUP_REFLECTION.md)
+
+Each student submits individually with their own name, the team name,
+and the names of all three team members. Use the shared Git repository link
+in all three submissions.
+
+## Run the performance scene
+
+After restoring the dependencies below, open
+`Assets/DigiPhant/Scenes/Sojuphant_Festival.unity` in Unity **6000.6.10f1**
+and enter Play mode. Choose **Three Player** for the performance or **Manual**
+for a camera-free check. In the mirrored camera preview, stand left to right
+as **Drinker**, **Steerer** and **Navigator**. Steerer sets neutral with the
+head upright. The Festival scene loops the background music and plays a
+separate cheer each time a well accepts a drink.
 
 ## Restore a fresh checkout
 
@@ -28,7 +53,8 @@ Sojuphant gestures and managed camera startup. On macOS, the
 first **Enable Camera** builds the local camera helper using Xcode Command Line
 Tools.
 
-## Project and performance links
-
-- [Student project repository](https://github.com/ethanswhong/digiphant_test)
-- Drive performance video: https://drive.google.com/file/d/1okuIqFErf4iw3BogBS_06MYVXssV7z83/view?usp=sharing
+The repository includes the Unity scene, custom scripts and mappings,
+their metadata, Packages and ProjectSettings, and the Python patches.
+Restore the supplied elephant assets and MediaPipe pose model from the
+pinned starter above. Unity caches, build output, local Python environments,
+recordings and intermediate recording frames stay outside Git.

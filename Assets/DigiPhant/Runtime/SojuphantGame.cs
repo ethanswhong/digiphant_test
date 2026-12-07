@@ -17,6 +17,7 @@ namespace DigiPhant
         [Min(0)] public float trunkGrace = .4f;
         [Min(0)] public float maximumSipSpeed = .9f;
         public bool showGameplayDebug;
+        [SerializeField] AudioClip cheersClip;
 
         public int Drinks { get; private set; }
         public int TotalStations => stations.Length;
@@ -37,7 +38,7 @@ namespace DigiPhant
         DigiPhantLocomotion locomotion;
         SojuphantPerformance performance;
         AudioSource audioSource;
-        AudioClip cheers;
+        AudioClip generatedCheers;
         float clock, startedAt, lowerUntil, feedbackUntil, debugTipsiness = -1;
         Vector3 previousPosition, startingPosition;
         RunLog log;
@@ -82,7 +83,7 @@ namespace DigiPhant
             }
             audioSource = gameObject.AddComponent<AudioSource>();
             audioSource.playOnAwake = false;
-            cheers = MakeCheers();
+            if (!cheersClip) generatedCheers = MakeCheers();
             StartRun(Time.realtimeSinceStartup, locomotion.travelRoot.position);
         }
 
@@ -236,7 +237,7 @@ namespace DigiPhant
             Feedback = CheersMessage;
             feedbackUntil = clock + 1.2f;
             if (controller) controller.PlayAcceptedDrink();
-            if (audioSource) audioSource.PlayOneShot(cheers, .52f);
+            if (audioSource) audioSource.PlayOneShot(cheersClip ? cheersClip : generatedCheers, .52f);
             TrunkReady = false;
             lowerUntil = -1;
             return true;
@@ -366,7 +367,7 @@ namespace DigiPhant
             performance = null;
             if (controller) { controller.SetGamePoseLocked(false); controller.SetGameDrinkFeedback(false); }
             if (locomotion && log != null) locomotion.enableLocomotion = initialLocomotion;
-            if (cheers) Destroy(cheers);
+            if (generatedCheers) Destroy(generatedCheers);
         }
 
         static AudioClip MakeCheers()

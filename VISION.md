@@ -150,7 +150,8 @@ of a vision-only merge when the destination has its own game rules.
   scenes `SojuphantGame` handles the trunk animation when it accepts a
   drink event within reach of an unserved well.
 - **Drinker.** A hand approaches the mouth with a loose grip, or enters directly
-  within 0.25 shoulder widths and holds for about 0.18 seconds. The direct
+  into close range and holds for about 0.18 seconds. The Festival scene uses
+  0.50 shoulder widths for the normal approach and 0.40 for direct entry. The direct
   path can accept an open hand. A cooldown and rearm state prevent
   repeated events from held gestures or brief occlusion. No drink event
   is synthesized from missing frames.

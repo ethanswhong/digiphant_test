@@ -899,6 +899,25 @@ and restart restores the starting state. The batch editor did not
 produce an interactive HUD screenshot. Live camera, recording, and
 frame-rate checks on the target machine remain separate.
 
+## Final performance scene
+
+Open `Assets/DigiPhant/Scenes/Sojuphant_Festival.unity` in Unity
+6000.6.10f1. This is also the enabled scene in Build Settings. The main
+camera plays `Assets/bgm.mp3` on scene start at 30% volume and loops it.
+`SojuphantGame` plays `Assets/Cheer-sound-effect.mp3` once after an
+accepted sip, when **CHEERS!** appears.
+
+In the saved Festival scene, the ordinary Drinker distance threshold is
+0.50 shoulder widths and the direct threshold is 0.40. The direct path
+accepts a hand that appears near the mouth, including when it enters
+from outside the frame. The Game view debug card reads the same values
+as the detector. To inspect them select **DigiPhant Controls → Gestures**.
+
+Submission verification on December 6, 2026 used a separate Unity copy.
+The Festival scene and audio references loaded, and the course, station and
+finish validator passed. The Python bridge suite passed all 23 tests. These
+checks cover the saved settings and automated gameplay.
+
 ## Current team controls and well gameplay
 
 Open `Assets/DigiPhant/Scenes/Sojuphant_Festival.unity` for the festival
