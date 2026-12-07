@@ -6,6 +6,10 @@ hand to their mouth to trigger a virtual sip at a well.
 
 ## Performance and submission
 
+**Team — West Koreans**
+
+**Team members** — Ethan (Seung-Wook) Hong, Heeje Lee, Yunjin Tak
+
 - [Shared team Git repository](https://github.com/ethanswhong/digiphant_test)
 - [Festival performance scene](Assets/DigiPhant/Scenes/Sojuphant_Festival.unity)
 - Final Festival performance video: pending link confirmation.
