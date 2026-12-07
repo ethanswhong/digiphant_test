@@ -15,12 +15,25 @@ hand to their mouth to trigger a virtual sip at a well.
 - [Final Festival performance video (Google Drive folder)](https://drive.google.com/drive/folders/15WdJanq4G_-7URra9gwYsXzGnIZzb8Js?usp=sharing)
 - [Earlier DigiPhant performance recording](https://drive.google.com/file/d/1okuIqFErf4iw3BogBS_06MYVXssV7z83/view?usp=sharing)
 - [DigiPhant setup, testing and recording](DIGIPHANT_SETUP.md)
-- [Sojuphant design](SOJUPHANT_DESIGN.md), [vision integration](VISION.md)
-  and [group reflection](GROUP_REFLECTION.md)
+- [Sojuphant design](SOJUPHANT_DESIGN.md) and [vision integration](VISION.md)
 
 Each student submits individually with their own name, the team name,
 and the names of all three team members. Use the shared Git repository link
 in all three submissions.
+
+## Group Reflection
+
+**Tested improvement.** We made three-person calibration easier during
+rehearsal. The mirrored preview showed where each player should stand and
+what the neutral pose looked like. Once the countdown started, it kept
+running through brief tracking gaps and averaged the valid samples.
+
+**Remaining limitation.** When players overlap during play, the camera
+can briefly lose one role's input. The game eases the previous movement
+command during a short gap. We want to make control resume more smoothly
+when the player becomes visible again.
+
+[Read the full group reflection](GROUP_REFLECTION.md)
 
 ## Run the performance scene
 
