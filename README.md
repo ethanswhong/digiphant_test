@@ -9,17 +9,11 @@ hand to their mouth to trigger a virtual sip at a well.
 **Team — West Koreans**
 
 **Team members** — Ethan (Seung-Wook) Hong, Heeje Lee, Yunjin Tak
-
-- [Shared team Git repository](https://github.com/ethanswhong/digiphant_test)
 - [Festival performance scene](Assets/DigiPhant/Scenes/Sojuphant_Festival.unity)
 - [Final Festival performance video (Google Drive folder)](https://drive.google.com/drive/folders/15WdJanq4G_-7URra9gwYsXzGnIZzb8Js?usp=sharing)
 - [Earlier DigiPhant performance recording](https://drive.google.com/file/d/1okuIqFErf4iw3BogBS_06MYVXssV7z83/view?usp=sharing)
 - [DigiPhant setup, testing and recording](DIGIPHANT_SETUP.md)
 - [Sojuphant design](SOJUPHANT_DESIGN.md) and [vision integration](VISION.md)
-
-Each student submits individually with their own name, the team name,
-and the names of all three team members. Use the shared Git repository link
-in all three submissions.
 
 ## Group Reflection
 
