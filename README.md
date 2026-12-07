@@ -12,7 +12,7 @@ hand to their mouth to trigger a virtual sip at a well.
 
 - [Shared team Git repository](https://github.com/ethanswhong/digiphant_test)
 - [Festival performance scene](Assets/DigiPhant/Scenes/Sojuphant_Festival.unity)
-- Final Festival performance video: pending link confirmation.
+- [Final Festival performance video (Google Drive folder)](https://drive.google.com/drive/folders/15WdJanq4G_-7URra9gwYsXzGnIZzb8Js?usp=sharing)
 - [Earlier DigiPhant performance recording](https://drive.google.com/file/d/1okuIqFErf4iw3BogBS_06MYVXssV7z83/view?usp=sharing)
 - [DigiPhant setup, testing and recording](DIGIPHANT_SETUP.md)
 - [Sojuphant design](SOJUPHANT_DESIGN.md), [vision integration](VISION.md)
